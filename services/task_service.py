@@ -302,7 +302,7 @@ class TaskService:
         with self._connection() as conn:
             rows = conn.execute("""
                 SELECT * FROM task_events
-                WHERE task_id=? ORDER BY created_at ASC, event_id ASC
+                WHERE task_id=? ORDER BY rowid ASC
             """, (str(task_id),)).fetchall()
         events = []
         for row in rows:
