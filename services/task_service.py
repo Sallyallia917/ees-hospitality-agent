@@ -120,6 +120,7 @@ class TaskService:
             """)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS task_events (
+                    sequence_no INTEGER NOT NULL,
                     event_id TEXT PRIMARY KEY,
                     task_id TEXT NOT NULL,
                     event_type TEXT NOT NULL,
@@ -131,6 +132,25 @@ class TaskService:
                     created_at TEXT NOT NULL,
                     FOREIGN KEY(task_id) REFERENCES tasks(task_id) ON DELETE RESTRICT
                 )
+            """)
+            event_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(task_events)").fetchall()
+            }
+            if "sequence_no" not in event_columns:
+                conn.execute("ALTER TABLE task_events ADD COLUMN sequence_no INTEGER")
+                # Preserve the existing event order as far as the legacy table allows.
+                conn.execute("""
+                    UPDATE task_events
+                    SET sequence_no = (
+                        SELECT COUNT(*)
+                        FROM task_events AS earlier
+                        WHERE earlier.task_id = task_events.task_id
+                          AND earlier.rowid <= task_events.rowid
+                    )
+                """)
+            conn.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_task_events_sequence
+                ON task_events(task_id, sequence_no)
             """)
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_task_events_task_created
@@ -200,13 +220,17 @@ class TaskService:
                 title, description, priority, "OPEN", due_at, None,
                 key, now, now,
             ))
+            sequence_no = conn.execute(
+                "SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM task_events WHERE task_id=?",
+                (task_id,),
+            ).fetchone()[0]
             conn.execute("""
                 INSERT INTO task_events (
-                    event_id, task_id, event_type, from_status, to_status,
+                    sequence_no, event_id, task_id, event_type, from_status, to_status,
                     actor_id, actor_role, payload_json, created_at
-                ) VALUES (?,?,?,?,?,?,?,?,?)
+                ) VALUES (?,?,?,?,?,?,?,?,?,?)
             """, (
-                "TEV-" + uuid.uuid4().hex[:12].upper(), task_id,
+                sequence_no, "TEV-" + uuid.uuid4().hex[:12].upper(), task_id,
                 "TASK_CREATED", None, "OPEN", str(actor_id), str(actor_role).upper(),
                 json.dumps({"ticket_id": ticket_id, "department": department}, ensure_ascii=False),
                 now,
@@ -283,13 +307,17 @@ class TaskService:
                 "assignee_id": next_assignee,
                 "result_summary": next_result,
             }
+            sequence_no = conn.execute(
+                "SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM task_events WHERE task_id=?",
+                (str(task_id),),
+            ).fetchone()[0]
             conn.execute("""
                 INSERT INTO task_events (
-                    event_id, task_id, event_type, from_status, to_status,
+                    sequence_no, event_id, task_id, event_type, from_status, to_status,
                     actor_id, actor_role, payload_json, created_at
-                ) VALUES (?,?,?,?,?,?,?,?,?)
+                ) VALUES (?,?,?,?,?,?,?,?,?,?)
             """, (
-                "TEV-" + uuid.uuid4().hex[:12].upper(), str(task_id),
+                sequence_no, "TEV-" + uuid.uuid4().hex[:12].upper(), str(task_id),
                 "TASK_STATUS_CHANGED", current, new_status, actor_id, actor_role,
                 json.dumps(payload, ensure_ascii=False), now,
             ))
@@ -302,7 +330,7 @@ class TaskService:
         with self._connection() as conn:
             rows = conn.execute("""
                 SELECT * FROM task_events
-                WHERE task_id=? ORDER BY rowid ASC
+                WHERE task_id=? ORDER BY sequence_no ASC
             """, (str(task_id),)).fetchall()
         events = []
         for row in rows:
