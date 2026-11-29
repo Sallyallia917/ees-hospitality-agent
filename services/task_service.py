@@ -52,9 +52,10 @@ class TaskService:
 
     def _connect(self):
         if self._memory_connection is not None:
-            return self._memory_connection
-        conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.row_factory = sqlite3.Row
+            conn = self._memory_connection
+        else:
+            conn = sqlite3.connect(self.db_path, timeout=10)
+            conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
