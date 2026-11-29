@@ -1,0 +1,311 @@
+"""SQLite-backed task domain service for EES 2.0.
+
+Tasks represent staff execution work linked to a guest-facing Ticket.
+This module is a local demonstration implementation; it does not dispatch
+work to real hotel systems or authenticate real staff identities.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+TASK_STATUSES = {
+    "OPEN", "ACCEPTED", "IN_PROGRESS", "BLOCKED",
+    "PENDING_REVIEW", "COMPLETED", "CANCELLED",
+}
+TASK_TRANSITIONS = {
+    "OPEN": {"ACCEPTED", "CANCELLED"},
+    "ACCEPTED": {"IN_PROGRESS", "BLOCKED", "CANCELLED"},
+    "IN_PROGRESS": {"BLOCKED", "PENDING_REVIEW", "COMPLETED", "CANCELLED"},
+    "BLOCKED": {"ACCEPTED", "IN_PROGRESS", "CANCELLED"},
+    "PENDING_REVIEW": {"IN_PROGRESS", "COMPLETED", "CANCELLED"},
+    "COMPLETED": set(),
+    "CANCELLED": set(),
+}
+TASK_TYPES = {
+    "REPAIR", "CLEANING", "FRONT_DESK_REVIEW",
+    "BILLING_REVIEW", "SECURITY_REVIEW", "OTHER",
+}
+DEPARTMENTS = {"ENGINEERING", "HOUSEKEEPING", "FRONT_DESK", "FINANCE", "MANAGEMENT"}
+PRIORITIES = {"LOW", "NORMAL", "HIGH", "URGENT"}
+
+
+class TaskService:
+    """Task persistence, state transitions, idempotency and append-only events."""
+
+    def __init__(self, db_path="data/tickets.sqlite3"):
+        self.db_path = str(db_path)
+        self._memory_connection = None
+        if self.db_path == ":memory:":
+            self._memory_connection = sqlite3.connect(
+                ":memory:", timeout=10, check_same_thread=False
+            )
+            self._memory_connection.row_factory = sqlite3.Row
+        else:
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def _connect(self):
+        if self._memory_connection is not None:
+            return self._memory_connection
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+
+    @contextmanager
+    def _connection(self, write=False) -> Iterator[sqlite3.Connection]:
+        conn = self._connect()
+        try:
+            if write:
+                conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            if write:
+                conn.commit()
+        except Exception:
+            if write:
+                conn.rollback()
+            raise
+        finally:
+            if self._memory_connection is None:
+                conn.close()
+
+    @staticmethod
+    def _now():
+        return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    def _init_db(self):
+        with self._connection(write=True) as conn:
+            # TicketService owns the tickets table. TaskService deliberately does
+            # not create a shadow ticket table; callers must initialize TicketService.
+            ticket_table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tickets'"
+            ).fetchone()
+            if ticket_table is None:
+                raise RuntimeError(
+                    "tickets_table_missing: initialize TicketService before TaskService"
+                )
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS tasks (
+                    task_id TEXT PRIMARY KEY,
+                    ticket_id TEXT NOT NULL,
+                    task_type TEXT NOT NULL,
+                    department TEXT NOT NULL,
+                    assignee_id TEXT,
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    priority TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    due_at TEXT,
+                    result_summary TEXT,
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(ticket_id) REFERENCES tickets(ticket_id) ON DELETE RESTRICT
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_tasks_ticket_status
+                ON tasks(ticket_id, status)
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_tasks_department_status
+                ON tasks(department, status)
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS task_events (
+                    event_id TEXT PRIMARY KEY,
+                    task_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    from_status TEXT,
+                    to_status TEXT,
+                    actor_id TEXT NOT NULL,
+                    actor_role TEXT NOT NULL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(task_id) REFERENCES tasks(task_id) ON DELETE RESTRICT
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_task_events_task_created
+                ON task_events(task_id, created_at)
+            """)
+
+    @staticmethod
+    def _task_row(row):
+        return dict(row) if row else None
+
+    def create_task(
+        self, ticket_id, task_type, department, title,
+        description="", priority="NORMAL", assignee_id=None,
+        due_at=None, idempotency_key=None, actor_id="system",
+        actor_role="SYSTEM",
+    ):
+        ticket_id = str(ticket_id or "").strip()
+        task_type = str(task_type or "OTHER").strip().upper()
+        department = str(department or "").strip().upper()
+        title = str(title or "").strip()
+        description = str(description or "").strip()
+        priority = str(priority or "NORMAL").strip().upper()
+        if not ticket_id or not title:
+            return {"ok": False, "error": "ticket_id_and_title_required"}
+        if task_type not in TASK_TYPES:
+            return {"ok": False, "error": "invalid_task_type"}
+        if department not in DEPARTMENTS:
+            return {"ok": False, "error": "invalid_department"}
+        if priority not in PRIORITIES:
+            return {"ok": False, "error": "invalid_priority"}
+        if not str(actor_id or "").strip():
+            return {"ok": False, "error": "actor_required"}
+
+        key = str(idempotency_key or uuid.uuid4())
+        now = self._now()
+        with self._connection(write=True) as conn:
+            ticket = conn.execute(
+                "SELECT ticket_id, status FROM tickets WHERE ticket_id=?",
+                (ticket_id,),
+            ).fetchone()
+            if ticket is None:
+                return {"ok": False, "error": "ticket_not_found"}
+            if ticket["status"] in {"CLOSED", "CANCELLED"}:
+                return {"ok": False, "error": "ticket_not_open_for_tasks"}
+
+            existing = conn.execute(
+                "SELECT * FROM tasks WHERE idempotency_key=?", (key,)
+            ).fetchone()
+            if existing:
+                if existing["ticket_id"] != ticket_id:
+                    return {"ok": False, "error": "idempotency_key_conflict"}
+                return {
+                    "ok": True, "created": False,
+                    "deduplicated_by": "idempotency_key",
+                    "task": self._task_row(existing),
+                }
+
+            task_id = "TSK-" + uuid.uuid4().hex[:10].upper()
+            conn.execute("""
+                INSERT INTO tasks (
+                    task_id, ticket_id, task_type, department, assignee_id,
+                    title, description, priority, status, due_at, result_summary,
+                    idempotency_key, created_at, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """, (
+                task_id, ticket_id, task_type, department, assignee_id,
+                title, description, priority, "OPEN", due_at, None,
+                key, now, now,
+            ))
+            conn.execute("""
+                INSERT INTO task_events (
+                    event_id, task_id, event_type, from_status, to_status,
+                    actor_id, actor_role, payload_json, created_at
+                ) VALUES (?,?,?,?,?,?,?,?,?)
+            """, (
+                "TEV-" + uuid.uuid4().hex[:12].upper(), task_id,
+                "TASK_CREATED", None, "OPEN", str(actor_id), str(actor_role).upper(),
+                json.dumps({"ticket_id": ticket_id, "department": department}, ensure_ascii=False),
+                now,
+            ))
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            return {"ok": True, "created": True, "task": self._task_row(row)}
+
+    def get_task(self, task_id):
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE task_id=?", (str(task_id),)
+            ).fetchone()
+        return self._task_row(row)
+
+    def list_tasks(self, ticket_id=None, department=None, assignee_id=None, status=None, limit=100):
+        clauses = []
+        params = []
+        for column, value in (
+            ("ticket_id", ticket_id),
+            ("department", str(department).upper() if department else None),
+            ("assignee_id", assignee_id),
+            ("status", str(status).upper() if status else None),
+        ):
+            if value is not None:
+                clauses.append(column + "=?")
+                params.append(str(value))
+        sql = "SELECT * FROM tasks"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        params.append(max(1, min(int(limit), 500)))
+        with self._connection() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._task_row(row) for row in rows]
+
+    def transition_task(
+        self, task_id, new_status, actor_id, actor_role,
+        note="", assignee_id=None, result_summary=None,
+    ):
+        new_status = str(new_status or "").strip().upper()
+        actor_id = str(actor_id or "").strip()
+        actor_role = str(actor_role or "").strip().upper()
+        if new_status not in TASK_STATUSES:
+            return {"ok": False, "error": "invalid_status"}
+        if not actor_id or not actor_role:
+            return {"ok": False, "error": "actor_and_role_required"}
+        if new_status == "COMPLETED" and not str(result_summary or "").strip():
+            return {"ok": False, "error": "result_summary_required"}
+
+        now = self._now()
+        with self._connection(write=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE task_id=?", (str(task_id),)
+            ).fetchone()
+            if row is None:
+                return {"ok": False, "error": "not_found"}
+            current = row["status"]
+            if new_status not in TASK_TRANSITIONS.get(current, set()):
+                return {
+                    "ok": False, "error": "invalid_transition",
+                    "current_status": current,
+                }
+            next_assignee = assignee_id if assignee_id is not None else row["assignee_id"]
+            next_result = result_summary if result_summary is not None else row["result_summary"]
+            conn.execute("""
+                UPDATE tasks
+                SET status=?, assignee_id=?, result_summary=?, updated_at=?
+                WHERE task_id=?
+            """, (new_status, next_assignee, next_result, now, str(task_id)))
+            payload = {
+                "note": str(note or ""),
+                "assignee_id": next_assignee,
+                "result_summary": next_result,
+            }
+            conn.execute("""
+                INSERT INTO task_events (
+                    event_id, task_id, event_type, from_status, to_status,
+                    actor_id, actor_role, payload_json, created_at
+                ) VALUES (?,?,?,?,?,?,?,?,?)
+            """, (
+                "TEV-" + uuid.uuid4().hex[:12].upper(), str(task_id),
+                "TASK_STATUS_CHANGED", current, new_status, actor_id, actor_role,
+                json.dumps(payload, ensure_ascii=False), now,
+            ))
+            updated = conn.execute(
+                "SELECT * FROM tasks WHERE task_id=?", (str(task_id),)
+            ).fetchone()
+            return {"ok": True, "task": self._task_row(updated)}
+
+    def list_events(self, task_id):
+        with self._connection() as conn:
+            rows = conn.execute("""
+                SELECT * FROM task_events
+                WHERE task_id=? ORDER BY created_at ASC, event_id ASC
+            """, (str(task_id),)).fetchall()
+        events = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = json.loads(item.pop("payload_json") or "{}")
+            events.append(item)
+        return events
