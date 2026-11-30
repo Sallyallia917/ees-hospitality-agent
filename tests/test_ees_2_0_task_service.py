@@ -290,3 +290,32 @@ def test_task_events_are_append_only_at_database_boundary(services):
             )
 
     assert len(tasks.list_events(task_id)) == 1
+
+
+
+def test_idempotent_retry_returns_existing_task_after_ticket_closure(services):
+    tickets, tasks, ticket_id = services
+    first = create_task(tasks, ticket_id, "retry-after-close")
+    tickets.update_ticket(ticket_id, "CANCELLED", "guest")
+
+    retry = create_task(tasks, ticket_id, "retry-after-close")
+
+    assert retry["ok"] is True
+    assert retry["created"] is False
+    assert retry["task"]["task_id"] == first["task"]["task_id"]
+    assert len(tasks.list_tasks(ticket_id=ticket_id)) == 1
+
+
+def test_task_creation_requires_actor_role(services):
+    _, tasks, ticket_id = services
+    result = tasks.create_task(
+        ticket_id=ticket_id,
+        task_type="REPAIR",
+        department="ENGINEERING",
+        title="缺少操作角色",
+        idempotency_key="missing-actor-role",
+        actor_id="frontdesk-1",
+        actor_role="",
+    )
+
+    assert result == {"ok": False, "error": "actor_role_required"}
