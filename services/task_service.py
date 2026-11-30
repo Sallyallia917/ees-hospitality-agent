@@ -200,6 +200,8 @@ class TaskService:
             return {"ok": False, "error": "invalid_priority"}
         if not str(actor_id or "").strip():
             return {"ok": False, "error": "actor_required"}
+        if not str(actor_role or "").strip():
+            return {"ok": False, "error": "actor_role_required"}
 
         key = str(idempotency_key or uuid.uuid4())
         now = self._now()
@@ -210,9 +212,10 @@ class TaskService:
             ).fetchone()
             if ticket is None:
                 return {"ok": False, "error": "ticket_not_found"}
-            if ticket["status"] in {"CLOSED", "CANCELLED"}:
-                return {"ok": False, "error": "ticket_not_open_for_tasks"}
 
+            # Resolve retries before checking current ticket status: a request
+            # that already created a task must remain safely replayable even
+            # if the parent Ticket was subsequently closed or cancelled.
             existing = conn.execute(
                 "SELECT * FROM tasks WHERE idempotency_key=?", (key,)
             ).fetchone()
@@ -224,6 +227,9 @@ class TaskService:
                     "deduplicated_by": "idempotency_key",
                     "task": self._task_row(existing),
                 }
+
+            if ticket["status"] in {"CLOSED", "CANCELLED"}:
+                return {"ok": False, "error": "ticket_not_open_for_tasks"}
 
             task_id = "TSK-" + uuid.uuid4().hex[:10].upper()
             conn.execute("""
