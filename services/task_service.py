@@ -138,16 +138,17 @@ class TaskService:
             }
             if "sequence_no" not in event_columns:
                 conn.execute("ALTER TABLE task_events ADD COLUMN sequence_no INTEGER")
-                # Preserve the existing event order as far as the legacy table allows.
-                conn.execute("""
-                    UPDATE task_events
-                    SET sequence_no = (
-                        SELECT COUNT(*)
-                        FROM task_events AS earlier
-                        WHERE earlier.task_id = task_events.task_id
-                          AND earlier.rowid <= task_events.rowid
-                    )
-                """)
+            # Backfill legacy or interrupted-migration rows deterministically.
+            conn.execute("""
+                UPDATE task_events
+                SET sequence_no = (
+                    SELECT COUNT(*)
+                    FROM task_events AS earlier
+                    WHERE earlier.task_id = task_events.task_id
+                      AND earlier.rowid <= task_events.rowid
+                )
+                WHERE sequence_no IS NULL
+            """)
             conn.execute("""
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_task_events_sequence
                 ON task_events(task_id, sequence_no)
@@ -155,6 +156,22 @@ class TaskService:
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_task_events_task_created
                 ON task_events(task_id, created_at)
+            """)
+            # Events are append-only audit records. Enforce this at the database
+            # boundary as well as by convention in the service API.
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS prevent_task_event_update
+                BEFORE UPDATE ON task_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'task_events_are_append_only');
+                END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS prevent_task_event_delete
+                BEFORE DELETE ON task_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'task_events_are_append_only');
+                END
             """)
 
     @staticmethod
