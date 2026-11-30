@@ -1,4 +1,5 @@
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -175,3 +176,117 @@ def test_task_and_event_are_rolled_back_together(services):
 def test_task_service_requires_ticket_schema(tmp_path):
     with pytest.raises(RuntimeError, match="tickets_table_missing"):
         TaskService(tmp_path / "empty.sqlite3")
+
+
+
+def test_task_creation_is_idempotent_under_concurrent_requests(services):
+    _, tasks, ticket_id = services
+
+    def submit(_):
+        return create_task(tasks, ticket_id, "concurrent-same-key")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(submit, range(8)))
+
+    assert all(result["ok"] is True for result in results)
+    assert sum(result["created"] for result in results) == 1
+    task_ids = {result["task"]["task_id"] for result in results}
+    assert len(task_ids) == 1
+    task_id = next(iter(task_ids))
+    assert len(tasks.list_tasks(ticket_id=ticket_id)) == 1
+    assert len(tasks.list_events(task_id)) == 1
+
+
+def test_status_update_and_event_roll_back_together(services):
+    _, tasks, ticket_id = services
+    task_id = create_task(tasks, ticket_id)["task"]["task_id"]
+    accepted = tasks.transition_task(
+        task_id, "ACCEPTED", "engineer-1", "ENGINEER",
+        assignee_id="engineer-1",
+    )
+    assert accepted["ok"] is True
+
+    with tasks._connection(write=True) as conn:
+        conn.execute("""
+            CREATE TRIGGER reject_status_event
+            BEFORE INSERT ON task_events
+            WHEN NEW.event_type = 'TASK_STATUS_CHANGED'
+            BEGIN
+                SELECT RAISE(ABORT, 'forced status event failure');
+            END;
+        """)
+
+    with pytest.raises(sqlite3.IntegrityError, match="forced status event failure"):
+        tasks.transition_task(
+            task_id, "IN_PROGRESS", "engineer-1", "ENGINEER",
+        )
+
+    assert tasks.get_task(task_id)["status"] == "ACCEPTED"
+    events = tasks.list_events(task_id)
+    assert [event["to_status"] for event in events] == ["OPEN", "ACCEPTED"]
+
+
+def test_legacy_task_events_are_migrated_with_deterministic_sequence(tmp_path):
+    db_path = tmp_path / "legacy.sqlite3"
+    tickets = TicketService(db_path)
+    ticket = tickets.create_ticket(
+        "guest-legacy", "空调不制冷", "MAINTENANCE",
+        booking_id="BOOK-LEGACY", idempotency_key="legacy-ticket",
+    )
+    tasks = TaskService(db_path)
+    task = create_task(tasks, ticket["ticket"]["ticket_id"], "legacy-task")
+    task_id = task["task"]["task_id"]
+
+    # Recreate the pre-sequence schema to simulate a database from the
+    # earlier TaskService iteration, preserving existing event rows.
+    with tasks._connection(write=True) as conn:
+        conn.execute("DROP TABLE task_events")
+        conn.execute("""
+            CREATE TABLE task_events (
+                event_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                from_status TEXT,
+                to_status TEXT,
+                actor_id TEXT NOT NULL,
+                actor_role TEXT NOT NULL,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(task_id) REFERENCES tasks(task_id) ON DELETE RESTRICT
+            )
+        """)
+        conn.executemany("""
+            INSERT INTO task_events (
+                event_id, task_id, event_type, from_status, to_status,
+                actor_id, actor_role, payload_json, created_at
+            ) VALUES (?,?,?,?,?,?,?,?,?)
+        """, [
+            ("legacy-1", task_id, "TASK_CREATED", None, "OPEN",
+             "frontdesk-1", "FRONT_DESK", "{}", "2026-01-01T00:00:00+00:00"),
+            ("legacy-2", task_id, "TASK_STATUS_CHANGED", "OPEN", "ACCEPTED",
+             "engineer-1", "ENGINEER", "{}", "2026-01-01T00:00:00+00:00"),
+        ])
+
+    migrated = TaskService(db_path)
+    events = migrated.list_events(task_id)
+    assert [event["event_id"] for event in events] == ["legacy-1", "legacy-2"]
+    assert [event["sequence_no"] for event in events] == [1, 2]
+
+
+def test_task_events_are_append_only_at_database_boundary(services):
+    _, tasks, ticket_id = services
+    task_id = create_task(tasks, ticket_id)["task"]["task_id"]
+
+    with tasks._connection(write=True) as conn:
+        with pytest.raises(sqlite3.IntegrityError, match="task_events_are_append_only"):
+            conn.execute(
+                "UPDATE task_events SET actor_id='tampered' WHERE task_id=?",
+                (task_id,),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="task_events_are_append_only"):
+            conn.execute(
+                "DELETE FROM task_events WHERE task_id=?",
+                (task_id,),
+            )
+
+    assert len(tasks.list_events(task_id)) == 1
