@@ -406,6 +406,24 @@ class TicketService:
                     "ok": False, "error": "invalid_transition",
                     "current_status": current,
                 }
+            # A Ticket with operational Tasks cannot be resolved while any
+            # Task remains incomplete. Keep legacy Ticket-only flows working
+            # when the tasks table has not been introduced or no Tasks exist.
+            if status == "RESOLVED":
+                tasks_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'"
+                ).fetchone()
+                if tasks_table is not None:
+                    pending = conn.execute(
+                        "SELECT COUNT(*) FROM tasks WHERE ticket_id=? AND status != 'COMPLETED'",
+                        (str(ticket_id),),
+                    ).fetchone()[0]
+                    if pending:
+                        return {
+                            "ok": False,
+                            "error": "tasks_not_completed",
+                            "pending_task_count": pending,
+                        }
             history = json.loads(row["history_json"])
             history.append({
                 "status": status, "at": self._now(), "actor": str(actor),
