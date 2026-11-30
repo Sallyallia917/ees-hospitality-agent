@@ -201,7 +201,9 @@ class TicketService:
         return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
     @staticmethod
-    def _cancel_open_tasks_or_require_review(conn, ticket_id, actor_id, note, now):
+    def _cancel_open_tasks_or_require_review(
+        conn, ticket_id, actor_id, note, now, actor_role="TICKET_ACTOR"
+    ):
         """Cancel only unclaimed OPEN Tasks; never silently stop operational work."""
         tasks_table = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'"
@@ -242,7 +244,7 @@ class TicketService:
             """, (
                 sequence_no, "TEV-" + uuid.uuid4().hex[:12].upper(), task_id,
                 "TASK_STATUS_CHANGED", "OPEN", "CANCELLED", str(actor_id),
-                "GUEST" if str(actor_id).lower() == "guest" else "TICKET_ACTOR",
+                str(actor_role or "TICKET_ACTOR").upper(),
                 json.dumps({
                     "note": str(note or ""),
                     "reason": "TICKET_CANCELLED",
@@ -356,7 +358,8 @@ class TicketService:
                 }
             now = self._now()
             task_guard = self._cancel_open_tasks_or_require_review(
-                conn, ticket_id, guest_id, note or "住客撤回申请", now
+                conn, ticket_id, guest_id, note or "住客撤回申请", now,
+                actor_role="GUEST",
             )
             if task_guard is not None:
                 return task_guard
