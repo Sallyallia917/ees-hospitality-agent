@@ -228,7 +228,7 @@ class TaskService:
                     "task": self._task_row(existing),
                 }
 
-            if ticket["status"] in {"CLOSED", "CANCELLED"}:
+            if ticket["status"] in {"RESOLVED", "CLOSED", "CANCELLED"}:
                 return {"ok": False, "error": "ticket_not_open_for_tasks"}
 
             task_id = "TSK-" + uuid.uuid4().hex[:10].upper()
