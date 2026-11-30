@@ -87,7 +87,9 @@
 - 所有必要 Task 完成后，Ticket 可进入 RESOLVED。
 - 住客反馈 NOT_RESOLVED 时，Ticket 返回 PROCESSING 或进入人工复核。
 - 住客反馈 RESOLVED 后，Ticket 才可 CLOSED；超时自动关闭暂不纳入 P0。
-- CANCELLED/CLOSED 不允许普通员工直接重新打开；重新开启应走明确的 reopen 用例和审计事件。现有终态规则需在迁移时明确兼容策略。
+- CANCELLED/CLOSED 不允许普通员工直接重新打开；重新开启应走明确的 reopen 用例和审计事件。
+- Ticket 取消时：无关联 Task 可直接取消；仅存在 OPEN（未接单）Task 时，Ticket 与这些 Task 在同一事务中取消并写入 TaskEvent；存在 ACCEPTED、IN_PROGRESS、BLOCKED、PENDING_REVIEW 或其他非终态 Task 时，返回 manual_review_required，不改变 Ticket/Task 状态，转人工确认。
+- 取消记录保留操作人、时间和原因。当前 Ticket 侧审计仍写入 history_json，Task 侧审计写入 append-only task_events；尚未实现统一 TicketEvent 表。
 
 ### Task 状态
 - OPEN：待接单
