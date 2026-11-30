@@ -435,7 +435,10 @@ def test_guest_withdrawal_cancels_open_tasks_atomically(services):
     assert result["ok"] is True
     assert result["ticket"]["status"] == "CANCELLED"
     assert tasks.get_task(task["task_id"])["status"] == "CANCELLED"
-    assert tasks.list_events(task["task_id"])[-1]["payload"]["note"] == "我已经自行解决"
+    event = tasks.list_events(task["task_id"])[-1]
+    assert event["actor_id"] == "guest-1"
+    assert event["actor_role"] == "GUEST"
+    assert event["payload"]["note"] == "我已经自行解决"
 
 
 def test_guest_withdrawal_requires_manual_review_for_accepted_task(services):
