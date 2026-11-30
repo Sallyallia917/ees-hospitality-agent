@@ -200,6 +200,57 @@ class TicketService:
     def _now():
         return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
+    @staticmethod
+    def _cancel_open_tasks_or_require_review(conn, ticket_id, actor_id, note, now):
+        """Cancel only unclaimed OPEN Tasks; never silently stop operational work."""
+        tasks_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'"
+        ).fetchone()
+        if tasks_table is None:
+            return None
+
+        rows = conn.execute(
+            "SELECT task_id, status FROM tasks WHERE ticket_id=? ORDER BY created_at, task_id",
+            (str(ticket_id),),
+        ).fetchall()
+        review_rows = [row for row in rows if row["status"] not in {"OPEN", "CANCELLED"}]
+        if review_rows:
+            return {
+                "ok": False,
+                "error": "manual_review_required",
+                "pending_task_count": len(review_rows),
+                "task_statuses": sorted({row["status"] for row in review_rows}),
+            }
+
+        for row in rows:
+            if row["status"] != "OPEN":
+                continue
+            task_id = row["task_id"]
+            sequence_no = conn.execute(
+                "SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM task_events WHERE task_id=?",
+                (task_id,),
+            ).fetchone()[0]
+            conn.execute(
+                "UPDATE tasks SET status='CANCELLED', updated_at=? WHERE task_id=? AND status='OPEN'",
+                (now, task_id),
+            )
+            conn.execute("""
+                INSERT INTO task_events (
+                    sequence_no, event_id, task_id, event_type, from_status, to_status,
+                    actor_id, actor_role, payload_json, created_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?)
+            """, (
+                sequence_no, "TEV-" + uuid.uuid4().hex[:12].upper(), task_id,
+                "TASK_STATUS_CHANGED", "OPEN", "CANCELLED", str(actor_id),
+                "GUEST" if str(actor_id).lower() == "guest" else "TICKET_ACTOR",
+                json.dumps({
+                    "note": str(note or ""),
+                    "reason": "TICKET_CANCELLED",
+                }, ensure_ascii=False),
+                now,
+            ))
+        return None
+
     def create_ticket(
         self, guest_id, description, category="OTHER", booking_id=None,
         priority="NORMAL", idempotency_key=None, metadata=None, operation_id=None,
@@ -303,8 +354,13 @@ class TicketService:
                     "ok": False, "error": "manual_review_required",
                     "status": row["status"],
                 }
-            history = json.loads(row["history_json"])
             now = self._now()
+            task_guard = self._cancel_open_tasks_or_require_review(
+                conn, ticket_id, guest_id, note or "住客撤回申请", now
+            )
+            if task_guard is not None:
+                return task_guard
+            history = json.loads(row["history_json"])
             history.append({
                 "status": "CANCELLED", "at": now, "actor": "guest",
                 "note": str(note or "住客撤回申请"),
@@ -406,6 +462,14 @@ class TicketService:
                     "ok": False, "error": "invalid_transition",
                     "current_status": current,
                 }
+            now = self._now()
+            if status == "CANCELLED":
+                task_guard = self._cancel_open_tasks_or_require_review(
+                    conn, ticket_id, actor, note, now
+                )
+                if task_guard is not None:
+                    return task_guard
+
             # A Ticket with operational Tasks cannot be resolved while any
             # Task remains incomplete. Keep legacy Ticket-only flows working
             # when the tasks table has not been introduced or no Tasks exist.
@@ -426,12 +490,12 @@ class TicketService:
                         }
             history = json.loads(row["history_json"])
             history.append({
-                "status": status, "at": self._now(), "actor": str(actor),
+                "status": status, "at": now, "actor": str(actor),
                 "note": str(note or ""), "assigned_to": assigned_to,
             })
             conn.execute("""UPDATE tickets SET status=?, assigned_to=COALESCE(?, assigned_to),
                 updated_at=?, history_json=? WHERE ticket_id=?""", (
-                status, assigned_to, self._now(),
+                status, assigned_to, now,
                 json.dumps(history, ensure_ascii=False), ticket_id,
             ))
             updated = conn.execute(
