@@ -331,3 +331,44 @@ def test_task_creation_rejected_for_resolved_ticket(services):
 
     assert result == {"ok": False, "error": "ticket_not_open_for_tasks"}
     assert tasks.list_tasks(ticket_id=ticket_id) == []
+
+
+
+def test_ticket_cannot_resolve_while_any_task_is_incomplete(services):
+    tickets, tasks, ticket_id = services
+    assert tickets.update_ticket(ticket_id, "PROCESSING", "frontdesk-1")["ok"] is True
+    first = create_task(tasks, ticket_id, "resolve-guard-1")
+    second = create_task(tasks, ticket_id, "resolve-guard-2")
+    first_id = first["task"]["task_id"]
+    second_id = second["task"]["task_id"]
+
+    for task_id in (first_id, second_id):
+        assert tasks.transition_task(task_id, "ACCEPTED", "staff-1", "ENGINEER")["ok"] is True
+        assert tasks.transition_task(task_id, "IN_PROGRESS", "staff-1", "ENGINEER")["ok"] is True
+    assert tasks.transition_task(
+        first_id, "COMPLETED", "staff-1", "ENGINEER",
+        result_summary="维修完成",
+    )["ok"] is True
+
+    blocked = tickets.update_ticket(ticket_id, "RESOLVED", "frontdesk-1")
+    assert blocked == {
+        "ok": False,
+        "error": "tasks_not_completed",
+        "pending_task_count": 1,
+    }
+    assert tickets.get_ticket(ticket_id, staff=True)["ticket"]["status"] == "PROCESSING"
+
+    assert tasks.transition_task(
+        second_id, "COMPLETED", "staff-1", "ENGINEER",
+        result_summary="复核完成",
+    )["ok"] is True
+    resolved = tickets.update_ticket(ticket_id, "RESOLVED", "frontdesk-1")
+    assert resolved["ok"] is True
+    assert resolved["ticket"]["status"] == "RESOLVED"
+
+
+def test_ticket_without_tasks_can_still_be_resolved(services):
+    tickets, _, ticket_id = services
+    assert tickets.update_ticket(ticket_id, "PROCESSING", "frontdesk-1")["ok"] is True
+    resolved = tickets.update_ticket(ticket_id, "RESOLVED", "frontdesk-1")
+    assert resolved["ok"] is True
