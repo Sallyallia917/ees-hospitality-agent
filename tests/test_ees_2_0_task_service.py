@@ -319,3 +319,15 @@ def test_task_creation_requires_actor_role(services):
     )
 
     assert result == {"ok": False, "error": "actor_role_required"}
+
+
+
+def test_task_creation_rejected_for_resolved_ticket(services):
+    tickets, tasks, ticket_id = services
+    assert tickets.update_ticket(ticket_id, "PROCESSING", "frontdesk-1")["ok"] is True
+    assert tickets.update_ticket(ticket_id, "RESOLVED", "frontdesk-1")["ok"] is True
+
+    result = create_task(tasks, ticket_id, "task-after-resolved")
+
+    assert result == {"ok": False, "error": "ticket_not_open_for_tasks"}
+    assert tasks.list_tasks(ticket_id=ticket_id) == []
