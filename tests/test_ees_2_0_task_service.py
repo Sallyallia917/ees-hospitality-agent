@@ -372,3 +372,82 @@ def test_ticket_without_tasks_can_still_be_resolved(services):
     assert tickets.update_ticket(ticket_id, "PROCESSING", "frontdesk-1")["ok"] is True
     resolved = tickets.update_ticket(ticket_id, "RESOLVED", "frontdesk-1")
     assert resolved["ok"] is True
+
+
+def test_cancelling_ticket_cancels_open_tasks_and_records_audit_event(services):
+    tickets, tasks, ticket_id = services
+    task = create_task(tasks, ticket_id)["task"]
+
+    cancelled = tickets.update_ticket(
+        ticket_id, "CANCELLED", "guest", note="住客不再需要维修"
+    )
+
+    assert cancelled["ok"] is True
+    assert cancelled["ticket"]["status"] == "CANCELLED"
+    assert tasks.get_task(task["task_id"])["status"] == "CANCELLED"
+    events = tasks.list_events(task["task_id"])
+    assert events[-1]["from_status"] == "OPEN"
+    assert events[-1]["to_status"] == "CANCELLED"
+    assert events[-1]["actor_id"] == "guest"
+    assert events[-1]["payload"]["note"] == "住客不再需要维修"
+    assert events[-1]["payload"]["reason"] == "TICKET_CANCELLED"
+
+
+@pytest.mark.parametrize("task_status", ["ACCEPTED", "IN_PROGRESS", "BLOCKED", "PENDING_REVIEW"])
+def test_cancelling_ticket_with_operational_task_requires_manual_review(services, task_status):
+    tickets, tasks, ticket_id = services
+    task = create_task(tasks, ticket_id)["task"]
+    task_id = task["task_id"]
+
+    if task_status in {"ACCEPTED", "IN_PROGRESS", "BLOCKED", "PENDING_REVIEW"}:
+        assert tasks.transition_task(
+            task_id, "ACCEPTED", "staff-1", "ENGINEER"
+        )["ok"] is True
+    if task_status in {"IN_PROGRESS", "BLOCKED", "PENDING_REVIEW"}:
+        assert tasks.transition_task(
+            task_id, "IN_PROGRESS", "staff-1", "ENGINEER"
+        )["ok"] is True
+    if task_status in {"BLOCKED", "PENDING_REVIEW"}:
+        next_status = "BLOCKED" if task_status == "BLOCKED" else "PENDING_REVIEW"
+        assert tasks.transition_task(
+            task_id, next_status, "staff-1", "ENGINEER"
+        )["ok"] is True
+
+    result = tickets.update_ticket(
+        ticket_id, "CANCELLED", "guest", note="住客撤销请求"
+    )
+
+    assert result["ok"] is False
+    assert result["error"] == "manual_review_required"
+    assert result["pending_task_count"] == 1
+    assert tickets.get_ticket(ticket_id, staff=True)["ticket"]["status"] == "SUBMITTED"
+    assert tasks.get_task(task_id)["status"] == task_status
+
+
+def test_guest_withdrawal_cancels_open_tasks_atomically(services):
+    tickets, tasks, ticket_id = services
+    task = create_task(tasks, ticket_id)["task"]
+
+    result = tickets.withdraw_guest_ticket(
+        ticket_id, "guest-1", note="我已经自行解决"
+    )
+
+    assert result["ok"] is True
+    assert result["ticket"]["status"] == "CANCELLED"
+    assert tasks.get_task(task["task_id"])["status"] == "CANCELLED"
+    assert tasks.list_events(task["task_id"])[-1]["payload"]["note"] == "我已经自行解决"
+
+
+def test_guest_withdrawal_requires_manual_review_for_accepted_task(services):
+    tickets, tasks, ticket_id = services
+    task = create_task(tasks, ticket_id)["task"]
+    assert tasks.transition_task(
+        task["task_id"], "ACCEPTED", "staff-1", "ENGINEER"
+    )["ok"] is True
+
+    result = tickets.withdraw_guest_ticket(ticket_id, "guest-1")
+
+    assert result["ok"] is False
+    assert result["error"] == "manual_review_required"
+    assert tickets.get_ticket(ticket_id, staff=True)["ticket"]["status"] == "SUBMITTED"
+    assert tasks.get_task(task["task_id"])["status"] == "ACCEPTED"
