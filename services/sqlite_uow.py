@@ -62,7 +62,6 @@ class SQLiteUnitOfWork:
         self.timeout = float(timeout)
         self.connection: sqlite3.Connection | None = None
         self._token: Token | None = None
-        self._committed = False
 
     def __enter__(self) -> "SQLiteUnitOfWork":
         if _ACTIVE_CONNECTION.get() is not None:
@@ -81,24 +80,12 @@ class SQLiteUnitOfWork:
         self._token = _ACTIVE_CONNECTION.set((self.db_path, conn))
         return self
 
-    def commit(self) -> None:
-        if self.connection is None or not self.connection.in_transaction:
-            raise RuntimeError("unit_of_work_not_active")
-        self.connection.commit()
-        self._committed = True
-
-    def rollback(self) -> None:
-        if self.connection is None or not self.connection.in_transaction:
-            raise RuntimeError("unit_of_work_not_active")
-        self.connection.rollback()
-
     def __exit__(self, exc_type, exc, tb) -> bool:
         conn = self.connection
         try:
             if conn is not None and conn.in_transaction:
                 if exc_type is None:
                     conn.commit()
-                    self._committed = True
                 else:
                     conn.rollback()
         except Exception:
