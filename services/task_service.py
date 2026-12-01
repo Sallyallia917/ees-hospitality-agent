@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
+from services.sqlite_uow import get_active_connection
+
 TASK_STATUSES = {
     "OPEN", "ACCEPTED", "IN_PROGRESS", "BLOCKED",
     "PENDING_REVIEW", "COMPLETED", "CANCELLED",
@@ -61,6 +63,12 @@ class TaskService:
 
     @contextmanager
     def _connection(self, write=False) -> Iterator[sqlite3.Connection]:
+        # An active Unit of Work owns the transaction and connection lifecycle.
+        shared_conn = get_active_connection(self.db_path)
+        if shared_conn is not None:
+            yield shared_conn
+            return
+
         conn = self._connect()
         try:
             if write:
