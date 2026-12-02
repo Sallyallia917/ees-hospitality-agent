@@ -16,9 +16,10 @@ BOOKING_ID_RE = re.compile(r"\bDEMO-BOOKING-\d{4,}\b", re.IGNORECASE)
 ORDINALS = {"一": 1, "二": 2, "三": 3, "1": 1, "2": 2, "3": 3}
 
 class ConversationOrchestrator:
-    def __init__(self, booking_service=None, ticket_service=None):
+    def __init__(self, booking_service=None, ticket_service=None, service_workflow=None):
         self.booking_service = booking_service or BookingService()
         self.ticket_service = ticket_service or TicketService(':memory:')
+        self.service_workflow = service_workflow
 
     def handle_booking_query(self, message, principal=None, history=None, context=None):
         history = history or []
@@ -725,30 +726,54 @@ class ConversationOrchestrator:
         if pending.get("issue_type") == "BOOKING_ERROR":
             category = "TRANSACTION_ORDER"
         operation_id = pending.setdefault("operation_id", str(uuid.uuid4()))
-        ticket = self.ticket_service.create_ticket(
-            guest_id=principal.customer_id, booking_id=booking_id, category=category,
-            priority="HIGH" if intent == "complaint" and any(x in str(pending.get("request_text") or "") for x in ("影响休息", "多次未处理", "严重", "无法入住")) else "NORMAL",
-            description=(pending.get("request_text") or "") + (
+        ticket_payload = {
+            "guest_id": principal.customer_id, "booking_id": booking_id, "category": category,
+            "priority": "HIGH" if intent == "complaint" and any(x in str(pending.get("request_text") or "") for x in ("影响休息", "多次未处理", "严重", "无法入住")) else "NORMAL",
+            "description": (pending.get("request_text") or "") + (
                 ("；发票信息：" + json.dumps(pending["details"], ensure_ascii=False))
                 if intent == "invoice_request" and pending.get("details") else
                 ("；补充信息：" + str(pending["details"]))
                 if pending.get("details") else ""
             ),
-            idempotency_key=f"{principal.customer_id}:{operation_id}:service",
-            operation_id=operation_id,
-            metadata={"source": "ai_conversation", "intent": intent,
-                      "issue_type": pending.get("issue_type") or "OTHER",
-                      "user_confirmed": True, "requires_human_review": True,
-                      "handling_channel": ("ON_SITE" if category == "STAY_SERVICE" else
-                                           "MULTI_TEAM" if pending.get("issue_type") in {"HYGIENE_COMPLAINT", "NOISE", "FACILITY_COMPLAINT", "ROOM_MAINTENANCE"} else
-                                           "BACK_OFFICE" if category == "BILLING_DOCUMENT" else "MANAGER_REVIEW"),
-                      "issue_location": ("BATHROOM" if any(x in str(pending.get("request_text") or "") for x in ("卫生间", "浴室", "厕所")) else
-                                         "GUEST_ROOM" if any(x in str(pending.get("request_text") or "") for x in ("客房", "房间", "房内", "卧室")) else
-                                         "PUBLIC_AREA" if any(x in str(pending.get("request_text") or "") for x in ("大厅", "走廊", "餐厅", "停车场", "公共区域")) else
-                                         "FRONT_DESK" if "前台" in str(pending.get("request_text") or "") else "UNKNOWN"),
-                      "booking_snapshot": detail.get("booking") or {},
-                      "invoice_details": pending.get("details") if intent == "invoice_request" else None,
-                      "execution_boundary": "ticket_only_no_service_execution"})
+            "idempotency_key": f"{principal.customer_id}:{operation_id}:service",
+            "operation_id": operation_id,
+            "metadata": {"source": "ai_conversation", "intent": intent,
+                         "issue_type": pending.get("issue_type") or "OTHER",
+                         "user_confirmed": True, "requires_human_review": True,
+                         "handling_channel": ("ON_SITE" if category == "STAY_SERVICE" else
+                                              "MULTI_TEAM" if pending.get("issue_type") in {"HYGIENE_COMPLAINT", "NOISE", "FACILITY_COMPLAINT", "ROOM_MAINTENANCE"} else
+                                              "BACK_OFFICE" if category == "BILLING_DOCUMENT" else "MANAGER_REVIEW"),
+                         "issue_location": ("BATHROOM" if any(x in str(pending.get("request_text") or "") for x in ("卫生间", "浴室", "厕所")) else
+                                            "GUEST_ROOM" if any(x in str(pending.get("request_text") or "") for x in ("客房", "房间", "房内", "卧室")) else
+                                            "PUBLIC_AREA" if any(x in str(pending.get("request_text") or "") for x in ("大厅", "走廊", "餐厅", "停车场", "公共区域")) else
+                                            "FRONT_DESK" if "前台" in str(pending.get("request_text") or "") else "UNKNOWN"),
+                         "booking_snapshot": detail.get("booking") or {},
+                         "invoice_details": pending.get("details") if intent == "invoice_request" else None,
+                         "execution_boundary": "ticket_only_no_service_execution"}
+        }
+        if self.service_workflow is not None:
+            workflow_result = self.service_workflow.submit_service_request(
+                ticket_payload, actor_id=principal.customer_id, actor_role="GUEST_CONFIRMED"
+            )
+            if not workflow_result.get("ok"):
+                # Keep the pending operation so the same idempotency key can safely retry.
+                return self._simple(
+                    route, "service_workflow_failed",
+                    "工单已可能创建，但后续任务生成未完成。系统保留本次请求，重试不会重复创建工单；请稍后重试或联系工作人员。",
+                    "service_workflow_failed", needs_human=True,
+                    data={"error": workflow_result.get("error"),
+                          "details": workflow_result.get("details"),
+                          "ticket": workflow_result.get("ticket")}
+                )
+            ticket = {
+                "ok": True,
+                "created": workflow_result.get("ticket_created", False),
+                "ticket": workflow_result["ticket"],
+                "tasks": workflow_result.get("tasks", []),
+                "task_required": workflow_result.get("task_required", False),
+            }
+        else:
+            ticket = self.ticket_service.create_ticket(**ticket_payload)
         if not ticket.get("ok"):
             return self._simple(route, "ticket_creation_failed", "工单创建失败，未执行任何现场服务或票据操作，请联系工作人员。",
                                 "ticket_creation_failed", needs_human=True)
