@@ -17,6 +17,7 @@ from services.context_manager import default_context, clear_dialogue_state
 from services.conversation_orchestrator import ConversationOrchestrator
 from services.ticket_service import TicketService, STATUSES
 from services.task_service import TaskService
+from services.service_workflow import ServiceWorkflow
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -52,6 +53,16 @@ if "ees_task_service" not in st.session_state:
 
 st.session_state.ees_conversation_orchestrator.ticket_service = (
     st.session_state.ees_ticket_service
+)
+
+if "ees_service_workflow" not in st.session_state:
+    st.session_state.ees_service_workflow = ServiceWorkflow(
+        st.session_state.ees_ticket_service,
+        st.session_state.ees_task_service,
+    )
+
+st.session_state.ees_conversation_orchestrator.service_workflow = (
+    st.session_state.ees_service_workflow
 )
 
 def clear_authentication():
