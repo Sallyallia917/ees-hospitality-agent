@@ -16,6 +16,7 @@ from services.intent_router import route_question
 from services.context_manager import default_context, clear_dialogue_state
 from services.conversation_orchestrator import ConversationOrchestrator
 from services.ticket_service import TicketService, STATUSES
+from services.task_service import TaskService
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -37,10 +38,21 @@ if "ees_conversation_orchestrator" not in st.session_state:
     st.session_state.ees_conversation_orchestrator = ConversationOrchestrator(
         st.session_state.ees_booking_service
     )
+
+ticket_db_path = os.getenv(
+    "EES_TICKET_DB_PATH",
+    str(ROOT / "data" / "tickets.sqlite3")
+)
+
 if "ees_ticket_service" not in st.session_state:
-    ticket_db_path = os.getenv("EES_TICKET_DB_PATH", str(ROOT / "data" / "tickets.sqlite3"))
     st.session_state.ees_ticket_service = TicketService(ticket_db_path)
-st.session_state.ees_conversation_orchestrator.ticket_service = st.session_state.ees_ticket_service
+
+if "ees_task_service" not in st.session_state:
+    st.session_state.ees_task_service = TaskService(ticket_db_path)
+
+st.session_state.ees_conversation_orchestrator.ticket_service = (
+    st.session_state.ees_ticket_service
+)
 
 def clear_authentication():
     st.session_state.pop("ees_principal", None)
@@ -321,7 +333,7 @@ with tab_tickets:
                 st.caption("当前状态：" + selected["status"])
                 next_status = st.selectbox("更新状态", sorted(STATUSES), key="staff_ticket_status")
                 staff_note = st.text_input("处理备注", key="staff_ticket_note")
-                assignee = st.text_input("指派员工（演示标识）", key="staff_ticket_assignee")
+                assignee = st.text_input("指派员工（演示标识）")
                 if st.button("保存工单状态", key="staff_ticket_update"):
                     updated = st.session_state.ees_ticket_service.update_ticket(
                         selected_id, next_status, actor="demo-staff", note=staff_note,
