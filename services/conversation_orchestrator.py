@@ -786,11 +786,17 @@ class ConversationOrchestrator:
         context["pending_ticket_request"] = None
         context["pending_ticket_booking_id"] = None
         context["pending_action"] = None
-        if not ticket.get("created", False):
+        workflow_tasks = ticket.get("tasks", [])
+        if not ticket.get("created", False) and not workflow_tasks:
             return self._active_ticket_reply(route, item, booking_id)
+        task_summary = (
+            "；已生成 1 项员工处理任务（尚未代表员工接单或完成服务）"
+            if workflow_tasks else ""
+        )
         return self._simple(route, "ticket_created",
-            f"已创建工单 {item['ticket_id']}，类别：{item['category']}。该工单已提交给人工处理；系统尚未实际安排服务或开具发票。",
-            "automatic_ticket_created", needs_human=True, data={"ticket": item, "booking_id": booking_id})
+            f"已提交工单 {item['ticket_id']}，类别：{item['category']}{task_summary}。该请求已进入人工处理流程；系统尚未实际执行维修、清洁或开具发票。",
+            "automatic_ticket_created", needs_human=True,
+            data={"ticket": item, "booking_id": booking_id, "tasks": workflow_tasks})
 
     def _failure(self, result, route):
         status = result.get("status", "tool_error")
