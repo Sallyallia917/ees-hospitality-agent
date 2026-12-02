@@ -333,7 +333,7 @@ with tab_tickets:
                 st.caption("当前状态：" + selected["status"])
                 next_status = st.selectbox("更新状态", sorted(STATUSES), key="staff_ticket_status")
                 staff_note = st.text_input("处理备注", key="staff_ticket_note")
-                assignee = st.text_input("指派员工（演示标识）")
+                assignee = st.text_input("指派员工（演示标识）", key="staff_ticket_assignee")
                 if st.button("保存工单状态", key="staff_ticket_update"):
                     updated = st.session_state.ees_ticket_service.update_ticket(
                         selected_id, next_status, actor="demo-staff", note=staff_note,
