@@ -16,7 +16,7 @@ from services.intent_router import route_question
 from services.context_manager import default_context, clear_dialogue_state
 from services.conversation_orchestrator import ConversationOrchestrator
 from services.ticket_service import TicketService, STATUSES
-from services.task_service import TaskService
+from services.task_service import TaskService, TASK_TRANSITIONS
 from services.service_workflow import ServiceWorkflow
 
 ROOT = Path(__file__).parent
@@ -332,6 +332,87 @@ with tab_tickets:
             if st.button("退出员工工作台", key="staff_logout"):
                 st.session_state.ees_demo_staff_authenticated = False
                 st.rerun()
+            all_tasks = st.session_state.ees_task_service.list_tasks(limit=200)
+            st.markdown("##### 员工执行任务")
+            if not all_tasks:
+                st.caption("暂无由服务工作流生成的员工任务。")
+            else:
+                task_labels = {
+                    f'{task["task_id"]} · {task["title"]} · {task["department"]} · {task["status"]}': task["task_id"]
+                    for task in all_tasks
+                }
+                selected_task_label = st.selectbox(
+                    "选择执行任务", list(task_labels.keys()), key="staff_task_select"
+                )
+                selected_task_id = task_labels[selected_task_label]
+                selected_task = st.session_state.ees_task_service.get_task(selected_task_id)
+                parent_result = st.session_state.ees_ticket_service.get_ticket(
+                    selected_task["ticket_id"], staff=True
+                )
+                st.write(selected_task["title"])
+                st.caption(
+                    f'关联工单：{selected_task["ticket_id"]} · '
+                    f'部门：{selected_task["department"]} · '
+                    f'优先级：{selected_task["priority"]}'
+                )
+                if parent_result.get("ok"):
+                    st.caption("住客请求：" + parent_result["ticket"]["description"])
+                st.caption("任务当前状态：" + selected_task["status"])
+                if selected_task.get("assignee_id"):
+                    st.caption("当前接手人：" + selected_task["assignee_id"])
+                if selected_task.get("result_summary"):
+                    st.info("执行结果：" + selected_task["result_summary"])
+
+                allowed_next = sorted(TASK_TRANSITIONS.get(selected_task["status"], set()))
+                if allowed_next:
+                    next_task_status = st.selectbox(
+                        "更新任务状态",
+                        allowed_next,
+                        key=f"staff_task_status_{selected_task_id}",
+                    )
+                    task_actor_id = st.text_input(
+                        "员工标识（演示）", value="demo-staff",
+                        key=f"staff_task_actor_{selected_task_id}",
+                    )
+                    task_assignee = st.text_input(
+                        "接手员工标识", value=selected_task.get("assignee_id") or "",
+                        key=f"staff_task_assignee_{selected_task_id}",
+                    )
+                    task_note = st.text_input(
+                        "处理备注", key=f"staff_task_note_{selected_task_id}"
+                    )
+                    task_result_summary = st.text_area(
+                        "执行结果（完成任务时必填）",
+                        key=f"staff_task_result_{selected_task_id}",
+                    )
+                    if st.button("保存任务状态", key=f"staff_task_update_{selected_task_id}"):
+                        updated_task = st.session_state.ees_task_service.transition_task(
+                            selected_task_id,
+                            next_task_status,
+                            actor_id=task_actor_id.strip(),
+                            actor_role="DEMO_STAFF",
+                            note=task_note,
+                            assignee_id=(
+                                task_assignee.strip()
+                                if next_task_status == "ACCEPTED" and task_assignee.strip()
+                                else None
+                            ),
+                            result_summary=(
+                                task_result_summary.strip()
+                                if next_task_status == "COMPLETED"
+                                else None
+                            ),
+                        )
+                        if updated_task.get("ok"):
+                            st.success("员工任务状态已更新，状态变更已记录。")
+                            st.rerun()
+                        else:
+                            st.error("任务更新失败：" + updated_task.get("error", "unknown_error"))
+                else:
+                    st.caption("该任务已处于终态，不能继续变更。")
+
+            st.divider()
+            st.markdown("##### 工单管理（原有功能）")
             all_tickets = st.session_state.ees_ticket_service.list_tickets(staff=True)
             if not all_tickets:
                 st.caption("暂无待处理工单。")
