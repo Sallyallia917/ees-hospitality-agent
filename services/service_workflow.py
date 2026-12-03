@@ -24,13 +24,190 @@ TASK_PLANS = {
     },
 }
 
+GUEST_TASK_STATUS_LABELS = {
+    "OPEN": "等待工作人员接单",
+    "ACCEPTED": "已接单，等待处理",
+    "IN_PROGRESS": "工作人员处理中",
+    "BLOCKED": "处理遇到问题，正在协调",
+    "PENDING_REVIEW": "处理完成，等待复核",
+    "COMPLETED": "已完成",
+    "CANCELLED": "任务已取消",
+}
+
 
 class ServiceWorkflow:
-    """Coordinate Ticket creation with idempotent staff Task generation."""
+    """Coordinate Ticket lifecycle with linked staff Task execution."""
 
     def __init__(self, ticket_service, task_service):
         self.ticket_service = ticket_service
         self.task_service = task_service
+
+    @staticmethod
+    def _ticket_status_for_tasks(tasks):
+        """Derive a guest-facing Ticket status from all linked operational Tasks."""
+        if not tasks:
+            return None
+
+        statuses = {str(task.get("status") or "").upper() for task in tasks}
+        if statuses == {"COMPLETED"}:
+            return "RESOLVED"
+        if "BLOCKED" in statuses or "CANCELLED" in statuses:
+            return "ESCALATED"
+        if statuses.intersection({"IN_PROGRESS", "PENDING_REVIEW"}):
+            return "PROCESSING"
+        if "ACCEPTED" in statuses:
+            return "ASSIGNED"
+        if "OPEN" in statuses:
+            return "SUBMITTED"
+        return None
+
+    def sync_ticket_status(self, ticket_id, actor_id="service-workflow"):
+        """Synchronize the parent Ticket after Task changes; safe to retry."""
+        ticket_result = self.ticket_service.get_ticket(ticket_id, staff=True)
+        if not ticket_result.get("ok"):
+            return {"ok": False, "error": "ticket_not_found"}
+
+        tasks = self.task_service.list_tasks(ticket_id=ticket_id)
+        target_status = self._ticket_status_for_tasks(tasks)
+        ticket = ticket_result["ticket"]
+        current_status = ticket["status"]
+
+        if target_status is None or target_status == current_status:
+            return {
+                "ok": True, "changed": False, "ticket": ticket,
+                "reason": "no_status_change_required",
+            }
+
+        # Never reopen or downgrade a Ticket that staff has already advanced
+        # manually. A blocked task can still move ESCALATED back to PROCESSING.
+        lower_targets = {
+            "ASSIGNED": {"SUBMITTED"},
+            "PROCESSING": {"SUBMITTED", "ASSIGNED"},
+            "PENDING_USER": {"SUBMITTED", "ASSIGNED"},
+        }
+        if target_status in lower_targets.get(current_status, set()):
+            return {
+                "ok": True, "changed": False, "ticket": ticket,
+                "reason": "ticket_already_ahead_of_task_projection",
+            }
+
+        if current_status in {"RESOLVED", "CANCELLED", "CLOSED"}:
+            return {
+                "ok": True, "changed": False, "ticket": ticket,
+                "reason": "ticket_is_terminal",
+            }
+
+        updated = self.ticket_service.update_ticket(
+            ticket_id,
+            target_status,
+            actor=str(actor_id or "service-workflow"),
+            note="由关联员工任务状态自动同步",
+        )
+        if not updated.get("ok"):
+            return {
+                "ok": False,
+                "error": "ticket_status_sync_failed",
+                "details": updated.get("error"),
+                "ticket": ticket,
+                "target_status": target_status,
+            }
+        return {
+            "ok": True, "changed": True, "ticket": updated["ticket"],
+            "target_status": target_status,
+        }
+
+    def transition_task(
+        self, task_id, new_status, actor_id, actor_role,
+        note="", assignee_id=None, result_summary=None,
+    ):
+        """Transition a Task, then project its aggregate state onto the Ticket.
+
+        Task persistence is authoritative. If Ticket synchronization fails after
+        the Task commit, the result reports that partial outcome explicitly and
+        sync_ticket_status() can be retried without replaying the Task transition.
+        """
+        task = self.task_service.get_task(task_id)
+        if task is None:
+            return {"ok": False, "error": "not_found"}
+
+        result = self.task_service.transition_task(
+            task_id,
+            new_status,
+            actor_id=actor_id,
+            actor_role=actor_role,
+            note=note,
+            assignee_id=assignee_id,
+            result_summary=result_summary,
+        )
+        if not result.get("ok"):
+            return result
+
+        ticket_sync = self.sync_ticket_status(
+            task["ticket_id"], actor_id=actor_id
+        )
+        result["ticket_sync"] = ticket_sync
+        return result
+
+    def get_guest_ticket_progress(self, ticket_id, guest_id):
+        """Return only owner-authorized, guest-safe progress for a Ticket."""
+        ticket_result = self.ticket_service.get_ticket(
+            ticket_id, guest_id=guest_id
+        )
+        if not ticket_result.get("ok"):
+            return {"ok": False, "error": "not_found"}
+
+        ticket = ticket_result["ticket"]
+        tasks = self.task_service.list_tasks(ticket_id=ticket_id)
+        safe_tasks = [
+            {
+                "task_id": task["task_id"],
+                "title": task["title"],
+                "status": task["status"],
+                "status_label": GUEST_TASK_STATUS_LABELS.get(
+                    task["status"], "处理中"
+                ),
+                "result_summary": (
+                    task.get("result_summary")
+                    if task.get("status") == "COMPLETED" else None
+                ),
+                "updated_at": task.get("updated_at"),
+            }
+            for task in tasks
+        ]
+
+        statuses = {task["status"] for task in safe_tasks}
+        if not safe_tasks:
+            progress_label = {
+                "SUBMITTED": "已提交，等待工作人员受理",
+                "ASSIGNED": "工作人员已受理",
+                "PROCESSING": "工作人员处理中",
+                "PENDING_USER": "等待您补充信息",
+                "ESCALATED": "已转交工作人员协调处理",
+                "RESOLVED": "工单已解决",
+                "CANCELLED": "申请已取消",
+                "CLOSED": "工单已关闭",
+            }.get(ticket["status"], "等待工作人员处理")
+        elif statuses == {"COMPLETED"}:
+            progress_label = "所有服务事项均已完成"
+        elif "BLOCKED" in statuses:
+            progress_label = "服务处理中遇到问题，工作人员正在协调"
+        elif "CANCELLED" in statuses:
+            progress_label = "部分服务任务已取消，请联系工作人员确认后续安排"
+        elif "PENDING_REVIEW" in statuses:
+            progress_label = "服务事项已处理，正在等待复核"
+        elif "IN_PROGRESS" in statuses:
+            progress_label = "工作人员正在处理您的服务请求"
+        elif "ACCEPTED" in statuses:
+            progress_label = "工作人员已接单，等待开始处理"
+        else:
+            progress_label = "服务请求已提交，等待工作人员接单"
+
+        return {
+            "ok": True,
+            "ticket": ticket,
+            "progress_label": progress_label,
+            "tasks": safe_tasks,
+        }
 
     def submit_service_request(self, ticket_payload, actor_id="ees-service-workflow",
                                actor_role="SYSTEM"):
