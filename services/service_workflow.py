@@ -105,6 +105,7 @@ class ServiceWorkflow:
         }:
             transition_path.append("PROCESSING")
         if current_status == "PENDING_USER" and target_status == "ASSIGNED":
+            target_status = "PROCESSING"
             transition_path = ["PROCESSING"]
         transition_path.append(target_status)
 
@@ -221,9 +222,16 @@ class ServiceWorkflow:
         else:
             progress_label = "服务请求已提交，等待工作人员接单"
 
+        # Do not expose raw Ticket metadata/history or staff assignment data
+        # through the guest progress contract.
+        safe_ticket = {
+            "ticket_id": ticket["ticket_id"],
+            "status": ticket["status"],
+            "updated_at": ticket["updated_at"],
+        }
         return {
             "ok": True,
-            "ticket": ticket,
+            "ticket": safe_ticket,
             "progress_label": progress_label,
             "tasks": safe_tasks,
         }
