@@ -289,13 +289,13 @@ with tab_tickets:
         mine = st.session_state.ees_ticket_service.list_tickets(guest_id=principal.customer_id)
         if mine:
             status_labels = {
-                "SUBMITTED": "已提交，等待人工接单",
-                "ASSIGNED": "已指派",
+                "SUBMITTED": "已提交，等待工作人员接单",
+                "ASSIGNED": "已指派处理人员",
                 "PROCESSING": "处理中",
-                "PENDING_USER": "等待住客反馈",
+                "PENDING_USER": "等待您补充信息",
                 "RESOLVED": "已解决",
                 "CLOSED": "已关闭",
-                "ESCALATED": "已升级人工处理",
+                "ESCALATED": "已转交工作人员协调",
                 "CANCELLED": "已取消申请",
             }
             category_labels = {
@@ -309,8 +309,17 @@ with tab_tickets:
                 with st.expander(f'{ticket["ticket_id"]} · {category_labels.get(ticket["category"], ticket["category"])} · {status_labels.get(ticket["status"], ticket["status"])}'):
                     st.write(ticket["description"])
                     st.caption(f'关联订单：{ticket.get("booking_id") or "无"} · 优先级：{ticket["priority"]} · 创建：{ticket["created_at"]}')
-                    if ticket.get("metadata"):
-                        st.json(ticket["metadata"])
+                    progress = st.session_state.ees_service_workflow.get_guest_ticket_progress(
+                        ticket["ticket_id"], principal.customer_id
+                    )
+                    if progress.get("ok"):
+                        st.info(progress["progress_label"])
+                        for task in progress["tasks"]:
+                            st.markdown(f'**{task["title"]}** · {task["status_label"]}')
+                            if task.get("result_summary"):
+                                st.success("处理结果：" + task["result_summary"])
+                            st.caption("最近更新：" + str(task.get("updated_at") or "暂无记录"))
+                    st.markdown("**工单处理记录**")
                     st.json(ticket["history"])
         else:
             st.caption("当前没有由对话自动创建的工单。请在对话中提出订单问题或退款申请。")
@@ -386,7 +395,7 @@ with tab_tickets:
                         key=f"staff_task_result_{selected_task_id}",
                     )
                     if st.button("保存任务状态", key=f"staff_task_update_{selected_task_id}"):
-                        updated_task = st.session_state.ees_task_service.transition_task(
+                        updated_task = st.session_state.ees_service_workflow.transition_task(
                             selected_task_id,
                             next_task_status,
                             actor_id=task_actor_id.strip(),
@@ -404,7 +413,7 @@ with tab_tickets:
                             ),
                         )
                         if updated_task.get("ok"):
-                            st.success("员工任务状态已更新，状态变更已记录。")
+                            st.success("员工任务状态已更新，关联工单状态已同步。")
                             st.rerun()
                         else:
                             st.error("任务更新失败：" + updated_task.get("error", "unknown_error"))
