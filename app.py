@@ -341,6 +341,23 @@ with tab_tickets:
             if st.button("退出员工工作台", key="staff_logout"):
                 st.session_state.ees_demo_staff_authenticated = False
                 st.rerun()
+            pending_sync_ticket_id = st.session_state.get("ees_pending_ticket_sync")
+            if pending_sync_ticket_id:
+                st.warning("员工任务已保存，但关联工单状态尚未同步。请重试同步，不要重复提交任务。")
+                if st.button("重试工单状态同步", key="retry_ticket_status_sync"):
+                    sync_result = st.session_state.ees_service_workflow.sync_ticket_status(
+                        pending_sync_ticket_id, actor_id="demo-staff"
+                    )
+                    if sync_result.get("ok"):
+                        st.session_state.pop("ees_pending_ticket_sync", None)
+                        st.success("工单状态同步完成。")
+                        st.rerun()
+                    else:
+                        st.error(
+                            "同步仍未完成："
+                            + str(sync_result.get("error") or sync_result.get("details"))
+                        )
+
             all_tasks = st.session_state.ees_task_service.list_tasks(limit=200)
             st.markdown("##### 员工执行任务")
             if not all_tasks:
@@ -413,8 +430,18 @@ with tab_tickets:
                             ),
                         )
                         if updated_task.get("ok"):
-                            st.success("员工任务状态已更新，关联工单状态已同步。")
-                            st.rerun()
+                            ticket_sync = updated_task.get("ticket_sync") or {}
+                            if ticket_sync.get("ok", True):
+                                st.session_state.pop("ees_pending_ticket_sync", None)
+                                st.success("员工任务状态已更新，关联工单状态已同步。")
+                                st.rerun()
+                            else:
+                                st.session_state.ees_pending_ticket_sync = selected_task["ticket_id"]
+                                st.error(
+                                    "任务状态已保存，但工单状态同步失败："
+                                    + str(ticket_sync.get("error") or ticket_sync.get("details"))
+                                    + "。可使用上方按钮重试同步。"
+                                )
                         else:
                             st.error("任务更新失败：" + updated_task.get("error", "unknown_error"))
                 else:
