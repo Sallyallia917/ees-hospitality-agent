@@ -127,3 +127,196 @@ def test_guest_confirmation_creates_ticket_and_task_through_workflow(tmp_path):
     assert linked_tasks[0]["task_type"] == "REPAIR"
     assert linked_tasks[0]["department"] == "ENGINEERING"
     assert created["data"]["tasks"][0]["task_id"] == linked_tasks[0]["task_id"]
+
+
+def _create_linked_maintenance(services, operation_id):
+    tickets, tasks, workflow = services
+    result = workflow.submit_service_request(
+        ticket_payload("ROOM_MAINTENANCE", operation_id),
+        actor_id="guest-confirmed",
+        actor_role="GUEST_CONFIRMED",
+    )
+    assert result["ok"] is True
+    return tickets, tasks, workflow, result["ticket"], result["tasks"][0]
+
+
+def test_task_transition_syncs_ticket_through_lifecycle(services):
+    tickets, tasks, workflow, ticket, task = _create_linked_maintenance(
+        services, "sync-lifecycle"
+    )
+    task_id = task["task_id"]
+    ticket_id = ticket["ticket_id"]
+
+    accepted = workflow.transition_task(
+        task_id, "ACCEPTED", "staff-1", "DEMO_STAFF",
+        assignee_id="engineer-1",
+    )
+    assert accepted["ok"] is True
+    assert accepted["ticket_sync"]["changed"] is True
+    assert tickets.get_ticket(ticket_id, staff=True)["ticket"]["status"] == "ASSIGNED"
+
+    started = workflow.transition_task(
+        task_id, "IN_PROGRESS", "staff-1", "DEMO_STAFF"
+    )
+    assert started["ok"] is True
+    assert tickets.get_ticket(ticket_id, staff=True)["ticket"]["status"] == "PROCESSING"
+
+    completed = workflow.transition_task(
+        task_id, "COMPLETED", "staff-1", "DEMO_STAFF",
+        result_summary="已更换空调控制板，试运行正常",
+    )
+    assert completed["ok"] is True
+    assert completed["ticket_sync"]["changed"] is True
+    assert tickets.get_ticket(ticket_id, staff=True)["ticket"]["status"] == "RESOLVED"
+
+
+def test_multiple_tasks_resolve_ticket_only_after_all_completed(services):
+    tickets, tasks, workflow, ticket, first = _create_linked_maintenance(
+        services, "sync-multiple"
+    )
+    second_result = tasks.create_task(
+        ticket_id=ticket["ticket_id"],
+        task_type="FRONT_DESK_REVIEW",
+        department="FRONT_DESK",
+        title="前台确认维修结果",
+        idempotency_key="sync-multiple-second-task",
+        actor_id="workflow",
+        actor_role="SYSTEM",
+    )
+    assert second_result["ok"] is True
+    first_id, second_id = first["task_id"], second_result["task"]["task_id"]
+
+    for task_id in (first_id, second_id):
+        assert workflow.transition_task(
+            task_id, "ACCEPTED", "staff-1", "DEMO_STAFF"
+        )["ok"] is True
+        assert workflow.transition_task(
+            task_id, "IN_PROGRESS", "staff-1", "DEMO_STAFF"
+        )["ok"] is True
+
+    first_done = workflow.transition_task(
+        first_id, "COMPLETED", "staff-1", "DEMO_STAFF",
+        result_summary="维修已完成",
+    )
+    assert first_done["ok"] is True
+    assert first_done["ticket_sync"]["changed"] is False
+    assert tickets.get_ticket(ticket["ticket_id"], staff=True)["ticket"]["status"] == "PROCESSING"
+
+    second_done = workflow.transition_task(
+        second_id, "COMPLETED", "staff-1", "DEMO_STAFF",
+        result_summary="前台已确认",
+    )
+    assert second_done["ok"] is True
+    assert tickets.get_ticket(ticket["ticket_id"], staff=True)["ticket"]["status"] == "RESOLVED"
+
+
+def test_blocked_task_escalates_ticket_and_resumes_processing(services):
+    tickets, tasks, workflow, ticket, task = _create_linked_maintenance(
+        services, "sync-blocked"
+    )
+    task_id = task["task_id"]
+    assert workflow.transition_task(
+        task_id, "ACCEPTED", "staff-1", "DEMO_STAFF"
+    )["ok"] is True
+    assert workflow.transition_task(
+        task_id, "IN_PROGRESS", "staff-1", "DEMO_STAFF"
+    )["ok"] is True
+
+    blocked = workflow.transition_task(
+        task_id, "BLOCKED", "staff-1", "DEMO_STAFF",
+        note="需要更换配件",
+    )
+    assert blocked["ok"] is True
+    assert tickets.get_ticket(ticket["ticket_id"], staff=True)["ticket"]["status"] == "ESCALATED"
+
+    resumed = workflow.transition_task(
+        task_id, "IN_PROGRESS", "staff-1", "DEMO_STAFF"
+    )
+    assert resumed["ok"] is True
+    assert tickets.get_ticket(ticket["ticket_id"], staff=True)["ticket"]["status"] == "PROCESSING"
+
+
+def test_guest_progress_is_owner_scoped_and_hides_staff_fields(services):
+    tickets, tasks, workflow, ticket, task = _create_linked_maintenance(
+        services, "guest-progress"
+    )
+    assert workflow.transition_task(
+        task["task_id"], "ACCEPTED", "staff-secret-id", "DEMO_STAFF",
+        assignee_id="private-assignee",
+    )["ok"] is True
+
+    progress = workflow.get_guest_ticket_progress(
+        ticket["ticket_id"], "CUST-WORKFLOW"
+    )
+    assert progress["ok"] is True
+    assert progress["progress_label"] == "工作人员已接单，等待开始处理"
+    assert len(progress["tasks"]) == 1
+    assert "assignee_id" not in progress["tasks"][0]
+    assert "description" not in progress["tasks"][0]
+    assert workflow.get_guest_ticket_progress(
+        ticket["ticket_id"], "OTHER-GUEST"
+    ) == {"ok": False, "error": "not_found"}
+
+
+def test_guest_progress_includes_result_only_after_task_completion(services):
+    tickets, tasks, workflow, ticket, task = _create_linked_maintenance(
+        services, "guest-result"
+    )
+    for status in ("ACCEPTED", "IN_PROGRESS"):
+        assert workflow.transition_task(
+            task["task_id"], status, "staff-1", "DEMO_STAFF"
+        )["ok"] is True
+    assert workflow.get_guest_ticket_progress(
+        ticket["ticket_id"], "CUST-WORKFLOW"
+    )["tasks"][0]["result_summary"] is None
+
+    completed = workflow.transition_task(
+        task["task_id"], "COMPLETED", "staff-1", "DEMO_STAFF",
+        result_summary="已更换故障部件，设备运行正常",
+    )
+    assert completed["ok"] is True
+    progress = workflow.get_guest_ticket_progress(
+        ticket["ticket_id"], "CUST-WORKFLOW"
+    )
+    assert progress["progress_label"] == "所有服务事项均已完成"
+    assert progress["tasks"][0]["result_summary"] == "已更换故障部件，设备运行正常"
+
+
+def test_task_sync_does_not_reopen_manually_advanced_ticket(services):
+    tickets, tasks, workflow, ticket, task = _create_linked_maintenance(
+        services, "sync-no-downgrade"
+    )
+    assert tickets.update_ticket(
+        ticket["ticket_id"], "PROCESSING", "manual-staff"
+    )["ok"] is True
+
+    accepted = workflow.transition_task(
+        task["task_id"], "ACCEPTED", "staff-1", "DEMO_STAFF"
+    )
+    assert accepted["ok"] is True
+    assert accepted["ticket_sync"]["changed"] is False
+    assert tickets.get_ticket(ticket["ticket_id"], staff=True)["ticket"]["status"] == "PROCESSING"
+
+
+def test_task_transition_reports_ticket_sync_failure(services, monkeypatch):
+    tickets, tasks, workflow, ticket, task = _create_linked_maintenance(
+        services, "sync-failure"
+    )
+    original = tickets.update_ticket
+
+    def fail_sync(*args, **kwargs):
+        return {"ok": False, "error": "forced_sync_failure"}
+
+    monkeypatch.setattr(tickets, "update_ticket", fail_sync)
+    result = workflow.transition_task(
+        task["task_id"], "ACCEPTED", "staff-1", "DEMO_STAFF"
+    )
+    assert result["ok"] is True
+    assert result["ticket_sync"]["ok"] is False
+    assert result["ticket_sync"]["error"] == "ticket_status_sync_failed"
+    assert tasks.get_task(task["task_id"])["status"] == "ACCEPTED"
+
+    monkeypatch.setattr(tickets, "update_ticket", original)
+    retry = workflow.sync_ticket_status(ticket["ticket_id"])
+    assert retry["ok"] is True
+    assert tickets.get_ticket(ticket["ticket_id"], staff=True)["ticket"]["status"] == "ASSIGNED"
