@@ -83,7 +83,7 @@ class ServiceWorkflow:
         lower_targets = {
             "ASSIGNED": {"SUBMITTED"},
             "PROCESSING": {"SUBMITTED", "ASSIGNED"},
-            "PENDING_USER": {"SUBMITTED", "ASSIGNED"},
+            "PENDING_USER": {"SUBMITTED"},
         }
         if target_status in lower_targets.get(current_status, set()):
             return {
