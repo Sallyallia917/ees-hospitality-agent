@@ -100,8 +100,12 @@ class ServiceWorkflow:
         # Ticket transitions are intentionally not a free-form projection.
         # Complete work may need to pass through PROCESSING before RESOLVED.
         transition_path = []
-        if target_status == "RESOLVED" and current_status in {"SUBMITTED", "ASSIGNED"}:
+        if target_status == "RESOLVED" and current_status in {
+            "SUBMITTED", "ASSIGNED", "PENDING_USER"
+        }:
             transition_path.append("PROCESSING")
+        if current_status == "PENDING_USER" and target_status == "ASSIGNED":
+            transition_path = ["PROCESSING"]
         transition_path.append(target_status)
 
         latest_ticket = ticket
