@@ -224,7 +224,11 @@ class ServiceWorkflow:
                 "CLOSED": "工单已关闭",
             }.get(ticket["status"], "等待工作人员处理")
         elif statuses == {"COMPLETED"}:
-            progress_label = "所有服务事项均已完成"
+            progress_label = (
+                "服务任务已完成，等待工作人员确认结果"
+                if ticket["status"] not in {"RESOLVED", "CLOSED"}
+                else "所有服务事项均已完成"
+            )
         elif "BLOCKED" in statuses:
             progress_label = "服务处理中遇到问题，工作人员正在协调"
         elif "CANCELLED" in statuses:
