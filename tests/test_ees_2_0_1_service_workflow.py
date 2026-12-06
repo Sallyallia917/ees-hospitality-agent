@@ -167,7 +167,12 @@ def test_task_transition_syncs_ticket_through_lifecycle(services):
     )
     assert completed["ok"] is True
     assert completed["ticket_sync"]["changed"] is True
-    assert tickets.get_ticket(ticket_id, staff=True)["ticket"]["status"] == "RESOLVED"
+    assert tickets.get_ticket(ticket_id, staff=True)["ticket"]["status"] == "PROCESSING"
+    confirmed = tickets.update_ticket(
+        ticket_id, "RESOLVED", "frontdesk-1", note="工作人员确认维修结果"
+    )
+    assert confirmed["ok"] is True
+    assert confirmed["ticket"]["status"] == "RESOLVED"
 
 
 def test_multiple_tasks_resolve_ticket_only_after_all_completed(services):
@@ -207,7 +212,13 @@ def test_multiple_tasks_resolve_ticket_only_after_all_completed(services):
         result_summary="前台已确认",
     )
     assert second_done["ok"] is True
-    assert tickets.get_ticket(ticket["ticket_id"], staff=True)["ticket"]["status"] == "RESOLVED"
+    assert tickets.get_ticket(ticket["ticket_id"], staff=True)["ticket"]["status"] == "PROCESSING"
+    confirmed = tickets.update_ticket(
+        ticket["ticket_id"], "RESOLVED", "frontdesk-1",
+        note="工作人员确认所有服务事项完成",
+    )
+    assert confirmed["ok"] is True
+    assert confirmed["ticket"]["status"] == "RESOLVED"
 
 
 def test_blocked_task_escalates_ticket_and_resumes_processing(services):
