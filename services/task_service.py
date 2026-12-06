@@ -270,22 +270,30 @@ class TaskService:
             ).fetchone()
         return self._task_row(row)
 
-    def list_tasks(self, ticket_id=None, department=None, assignee_id=None, status=None, limit=100):
+    def list_tasks(
+        self, ticket_id=None, department=None, assignee_id=None, status=None,
+        limit=100, include_duplicate_tickets=False,
+    ):
         clauses = []
         params = []
         for column, value in (
-            ("ticket_id", ticket_id),
-            ("department", str(department).upper() if department else None),
-            ("assignee_id", assignee_id),
-            ("status", str(status).upper() if status else None),
+            ("t.ticket_id", ticket_id),
+            ("t.department", str(department).upper() if department else None),
+            ("t.assignee_id", assignee_id),
+            ("t.status", str(status).upper() if status else None),
         ):
             if value is not None:
                 clauses.append(column + "=?")
                 params.append(str(value))
-        sql = "SELECT * FROM tasks"
+        if not include_duplicate_tickets:
+            clauses.append("tk.duplicate_of_ticket_id IS NULL")
+        sql = (
+            "SELECT t.* FROM tasks AS t "
+            "JOIN tickets AS tk ON tk.ticket_id=t.ticket_id"
+        )
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at DESC LIMIT ?"
+        sql += " ORDER BY t.created_at DESC LIMIT ?"
         params.append(max(1, min(int(limit), 500)))
         with self._connection() as conn:
             rows = conn.execute(sql, params).fetchall()
