@@ -213,6 +213,7 @@ class TicketService:
                       AND issue_type IS NOT NULL
                       AND duplicate_of_ticket_id IS NULL
                 """)
+                conn.execute("DROP INDEX IF EXISTS uq_active_ticket_booking_issue")
 
     @staticmethod
     def _now():
