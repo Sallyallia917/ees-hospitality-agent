@@ -6,7 +6,9 @@ It creates a timestamped SQLite backup before making any schema/data changes.
 from __future__ import annotations
 
 import argparse
+import json
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,7 +23,7 @@ def migrate(db_path: str) -> Path:
     if not database.is_file():
         raise FileNotFoundError(f"Database does not exist: {database}")
 
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     backup = database.with_name(f"{database.name}.before-dedup-{stamp}.bak")
     source = sqlite3.connect(database, timeout=30)
     try:
@@ -81,20 +83,81 @@ def migrate(db_path: str) -> Path:
                         f"{ticket_id} is already linked to another canonical ticket"
                     )
 
+            required_tables = {
+                row["name"] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            if not {"tasks", "task_events"}.issubset(required_tables):
+                raise RuntimeError(
+                    "tasks/task_events tables are missing; refusing partial migration"
+                )
+
             expected_task_states = {
                 "TSK-839D1D9DC5": ("TKT-7E13168BCA", "COMPLETED"),
                 "TSK-65F910FF22": ("TKT-208DD3B9C8", "COMPLETED"),
-                "TSK-9C4F47136D": ("TKT-DF85E5E17A", "OPEN"),
+                "TSK-9C4F47136D": ("TKT-DF85E5E17A", ("OPEN", "CANCELLED")),
             }
-            for task_id, expected in expected_task_states.items():
+            task_rows = {}
+            for task_id, (expected_ticket, expected_statuses) in expected_task_states.items():
+                if isinstance(expected_statuses, str):
+                    expected_statuses = (expected_statuses,)
                 task = conn.execute(
                     "SELECT ticket_id, status FROM tasks WHERE task_id=?",
                     (task_id,),
                 ).fetchone()
-                if task is None or (task["ticket_id"], task["status"]) != expected:
+                if (
+                    task is None
+                    or task["ticket_id"] != expected_ticket
+                    or task["status"] not in expected_statuses
+                ):
                     raise RuntimeError(
                         f"Unexpected or missing Task {task_id}; refusing migration"
                     )
+                task_rows[task_id] = task
+
+            # The open Task belongs to a duplicate submission. Preserve its row
+            # and prior events, but cancel it with a new append-only audit event
+            # so it cannot remain actionable after the Ticket is archived.
+            open_duplicate_task = "TSK-9C4F47136D"
+            if task_rows[open_duplicate_task]["status"] == "OPEN":
+                now = datetime.now(timezone.utc).isoformat()
+                conn.execute(
+                    "UPDATE tasks SET status='CANCELLED', "
+                    "result_summary=?, updated_at=? WHERE task_id=?",
+                    (
+                        "因重复工单归并而取消，未执行；原工单记录保留",
+                        now,
+                        open_duplicate_task,
+                    ),
+                )
+                sequence_no = conn.execute(
+                    "SELECT COALESCE(MAX(sequence_no), 0) + 1 "
+                    "FROM task_events WHERE task_id=?",
+                    (open_duplicate_task,),
+                ).fetchone()[0]
+                conn.execute("""
+                    INSERT INTO task_events (
+                        sequence_no, event_id, task_id, event_type,
+                        from_status, to_status, actor_id, actor_role,
+                        payload_json, created_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?)
+                """, (
+                    sequence_no,
+                    "TEV-" + uuid.uuid4().hex[:12].upper(),
+                    open_duplicate_task,
+                    "TASK_CANCELLED_DUPLICATE_TICKET",
+                    "OPEN",
+                    "CANCELLED",
+                    "migration:ticket-dedup-2026-12",
+                    "SYSTEM",
+                    json.dumps({
+                        "reason": "duplicate_ticket_submission",
+                        "canonical_ticket_id": CANONICAL_TICKET_ID,
+                        "note": "重复工单归并，任务未执行",
+                    }, ensure_ascii=False),
+                    now,
+                ))
 
             for duplicate_id in DUPLICATE_TICKET_IDS:
                 conn.execute(
@@ -152,7 +215,8 @@ def main() -> None:
     print(f"Backup: {backup}")
     print(f"Canonical ticket: {CANONICAL_TICKET_ID}")
     print("Duplicates: " + ", ".join(DUPLICATE_TICKET_IDS))
-    print("Ticket, Task and Task Event rows were not deleted.")
+    print("All Ticket, Task and prior Task Event rows were preserved.")
+    print("The unstarted duplicate Task was cancelled with an appended audit event.")
 
 
 if __name__ == "__main__":
