@@ -642,22 +642,22 @@ class ConversationOrchestrator:
         booking_id = booking.get("booking_id")
         context["pending_ticket_booking_id"] = booking_id
 
-        # Repeated requests reuse the existing active ticket instead of reopening
-        # confirmation or creating another ticket for the same booking/issue pair.
-        active = self.ticket_service.get_active_ticket(
+        # Reuse the canonical Ticket in every lifecycle state. A progress
+        # enquiry after completion is not a new service request.
+        existing = self.ticket_service.get_ticket_by_booking_issue(
             booking_id, pending.get("issue_type") or "OTHER",
             guest_id=principal.customer_id,
         )
-        if active:
+        if existing:
             context["last_ticket_context"] = {
-                "ticket_id": active.get("ticket_id"),
+                "ticket_id": existing.get("ticket_id"),
                 "booking_id": booking_id,
-                "issue_type": active.get("issue_type"),
+                "issue_type": existing.get("issue_type"),
             }
             context["pending_ticket_request"] = None
             context["pending_ticket_booking_id"] = None
             context["pending_action"] = None
-            return self._active_ticket_reply(route, active, booking_id)
+            return self._active_ticket_reply(route, existing, booking_id)
 
         pending.setdefault("operation_id", str(uuid.uuid4()))
         context["pending_ticket_request"] = pending
@@ -678,14 +678,25 @@ class ConversationOrchestrator:
         labels = {
             "SUBMITTED": "已提交，等待受理",
             "ASSIGNED": "已分配处理人员",
-            "PROCESSING": "处理中",
+            "PROCESSING": "处理中，等待工作人员确认结果",
             "PENDING_USER": "等待您补充信息",
             "ESCALATED": "已升级人工处理",
+            "RESOLVED": "已解决",
+            "CLOSED": "已关闭",
+            "CANCELLED": "已取消",
         }
         status = labels.get(item.get("status"), item.get("status") or "处理中")
+        terminal = item.get("status") in {"RESOLVED", "CLOSED", "CANCELLED"}
+        message = (
+            f"这笔订单已有同类工单 {item['ticket_id']}，当前状态：{status}。"
+            "这是原工单的处理记录，我不会重复创建工单或维修任务。"
+            if terminal else
+            f"这笔订单已有同类工单 {item['ticket_id']}，当前状态：{status}。"
+            "我已为您查到原工单，不会重复创建。工作人员将继续跟进。"
+        )
         return self._simple(
             route, "existing_ticket",
-            f"这笔订单已有同类工单 {item['ticket_id']}，当前状态：{status}。我已为您查到原工单，不会重复创建。工作人员将继续跟进。",
+            message,
             "existing_ticket_reused", needs_human=True,
             data={"booking_id": booking_id, "ticket": item, "reused": True},
         )
