@@ -6,7 +6,6 @@ It creates a timestamped SQLite backup before making any schema/data changes.
 from __future__ import annotations
 
 import argparse
-import shutil
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,7 +23,15 @@ def migrate(db_path: str) -> Path:
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup = database.with_name(f"{database.name}.before-dedup-{stamp}.bak")
-    shutil.copy2(database, backup)
+    source = sqlite3.connect(database, timeout=30)
+    try:
+        destination = sqlite3.connect(backup)
+        try:
+            source.backup(destination)
+        finally:
+            destination.close()
+    finally:
+        source.close()
 
     try:
         conn = sqlite3.connect(database, timeout=30)
@@ -49,8 +56,18 @@ def migrate(db_path: str) -> Path:
             by_id = {row["ticket_id"]: row for row in rows}
             if set(by_id) != set(ids):
                 raise RuntimeError("Expected migration tickets are missing; no records changed")
+            expected_statuses = {
+                CANONICAL_TICKET_ID: "RESOLVED",
+                "TKT-208DD3B9C8": "RESOLVED",
+                "TKT-DF85E5E17A": "SUBMITTED",
+            }
             for ticket_id in ids:
                 row = by_id[ticket_id]
+                if row["status"] != expected_statuses[ticket_id]:
+                    raise RuntimeError(
+                        f"Unexpected status for {ticket_id}: {row['status']}; "
+                        "refusing migration"
+                    )
                 if (row["booking_id"], row["issue_type"]) != (
                     EXPECTED_BOOKING_ID, EXPECTED_ISSUE_TYPE
                 ):
@@ -62,6 +79,21 @@ def migrate(db_path: str) -> Path:
                 ):
                     raise RuntimeError(
                         f"{ticket_id} is already linked to another canonical ticket"
+                    )
+
+            expected_task_states = {
+                "TSK-839D1D9DC5": ("TKT-7E13168BCA", "COMPLETED"),
+                "TSK-65F910FF22": ("TKT-208DD3B9C8", "COMPLETED"),
+                "TSK-9C4F47136D": ("TKT-DF85E5E17A", "OPEN"),
+            }
+            for task_id, expected in expected_task_states.items():
+                task = conn.execute(
+                    "SELECT ticket_id, status FROM tasks WHERE task_id=?",
+                    (task_id,),
+                ).fetchone()
+                if task is None or (task["ticket_id"], task["status"]) != expected:
+                    raise RuntimeError(
+                        f"Unexpected or missing Task {task_id}; refusing migration"
                     )
 
             for duplicate_id in DUPLICATE_TICKET_IDS:
