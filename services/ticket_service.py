@@ -89,6 +89,7 @@ class TicketService:
             return self._memory_connection
         conn = sqlite3.connect(self.db_path, timeout=10)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
     @contextmanager
@@ -298,6 +299,11 @@ class TicketService:
                     ORDER BY created_at ASC, ticket_id ASC LIMIT 1
                 """, (normalized_booking_id, issue_type)).fetchone()
                 if existing:
+                    if existing["guest_id"] != str(guest_id):
+                        return {
+                            "ok": False,
+                            "error": "booking_issue_conflict",
+                        }
                     return {
                         "ok": True, "created": False, "deduplicated_by": "booking_issue",
                         "ticket": self._row(existing),
