@@ -207,11 +207,16 @@ class TaskService:
         now = self._now()
         with self._connection(write=True) as conn:
             ticket = conn.execute(
-                "SELECT ticket_id, status FROM tickets WHERE ticket_id=?",
+                "SELECT ticket_id, status, duplicate_of_ticket_id FROM tickets WHERE ticket_id=?",
                 (ticket_id,),
             ).fetchone()
             if ticket is None:
                 return {"ok": False, "error": "ticket_not_found"}
+            if ticket["duplicate_of_ticket_id"]:
+                return {
+                    "ok": False, "error": "duplicate_ticket_read_only",
+                    "canonical_ticket_id": ticket["duplicate_of_ticket_id"],
+                }
 
             # Resolve retries before checking current ticket status: a request
             # that already created a task must remain safely replayable even
@@ -315,11 +320,19 @@ class TaskService:
 
         now = self._now()
         with self._connection(write=True) as conn:
-            row = conn.execute(
-                "SELECT * FROM tasks WHERE task_id=?", (str(task_id),)
-            ).fetchone()
+            row = conn.execute("""
+                SELECT t.*, tk.duplicate_of_ticket_id
+                FROM tasks AS t
+                JOIN tickets AS tk ON tk.ticket_id=t.ticket_id
+                WHERE t.task_id=?
+            """, (str(task_id),)).fetchone()
             if row is None:
                 return {"ok": False, "error": "not_found"}
+            if row["duplicate_of_ticket_id"]:
+                return {
+                    "ok": False, "error": "duplicate_ticket_task_read_only",
+                    "canonical_ticket_id": row["duplicate_of_ticket_id"],
+                }
             current = row["status"]
             if new_status not in TASK_TRANSITIONS.get(current, set()):
                 return {
