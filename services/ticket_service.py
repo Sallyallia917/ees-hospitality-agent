@@ -168,30 +168,6 @@ class TicketService:
                     (issue_type, row["ticket_id"]),
                 )
 
-            duplicates = conn.execute("""
-                SELECT booking_id, issue_type, COUNT(*) AS total,
-                       GROUP_CONCAT(ticket_id, ',') AS ticket_ids
-                FROM tickets
-                WHERE booking_id IS NOT NULL AND TRIM(booking_id) <> ''
-                  AND status IN ('SUBMITTED', 'ASSIGNED', 'PROCESSING',
-                                 'PENDING_USER', 'ESCALATED')
-                GROUP BY booking_id, issue_type
-                HAVING COUNT(*) > 1
-            """).fetchall()
-            if duplicates:
-                details = [
-                    {
-                        "booking_id": row["booking_id"],
-                        "issue_type": row["issue_type"],
-                        "ticket_ids": row["ticket_ids"],
-                    }
-                    for row in duplicates
-                ]
-                raise RuntimeError(
-                    "Cannot enable active-ticket uniqueness; resolve legacy duplicates first: "
-                    + json.dumps(details, ensure_ascii=False)
-                )
-
             # Permanent uniqueness applies only to canonical tickets. During a
             # legacy migration window duplicates may still exist; keep the app
             # bootable and let the explicit migration script reconcile them.
@@ -499,6 +475,12 @@ class TicketService:
             ).fetchone()
             if row is None:
                 return {"ok": False, "error": "not_found"}
+            if row["duplicate_of_ticket_id"]:
+                return {
+                    "ok": False,
+                    "error": "duplicate_ticket_read_only",
+                    "canonical_ticket_id": row["duplicate_of_ticket_id"],
+                }
             current = row["status"]
             if status not in TRANSITIONS.get(current, set()):
                 return {
