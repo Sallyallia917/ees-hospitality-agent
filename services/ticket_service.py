@@ -280,6 +280,11 @@ class TicketService:
                 "SELECT * FROM tickets WHERE idempotency_key=?", (key,)
             ).fetchone()
             if existing:
+                if existing["duplicate_of_ticket_id"]:
+                    existing = conn.execute(
+                        "SELECT * FROM tickets WHERE ticket_id=?",
+                        (existing["duplicate_of_ticket_id"],),
+                    ).fetchone()
                 return {
                     "ok": True, "created": False, "deduplicated_by": "idempotency_key",
                     "ticket": self._row(existing),
