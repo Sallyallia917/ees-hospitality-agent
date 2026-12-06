@@ -289,7 +289,7 @@ def test_guest_progress_includes_result_only_after_task_completion(services):
     progress = workflow.get_guest_ticket_progress(
         ticket["ticket_id"], "CUST-WORKFLOW"
     )
-    assert progress["progress_label"] == "所有服务事项均已完成"
+    assert progress["progress_label"] == "服务任务已完成，等待工作人员确认结果"
     assert progress["tasks"][0]["result_summary"] == "已更换故障部件，设备运行正常"
 
 
