@@ -166,7 +166,7 @@ def test_task_transition_syncs_ticket_through_lifecycle(services):
         result_summary="已更换空调控制板，试运行正常",
     )
     assert completed["ok"] is True
-    assert completed["ticket_sync"]["changed"] is True
+    assert completed["ticket_sync"]["changed"] is False
     assert tickets.get_ticket(ticket_id, staff=True)["ticket"]["status"] == "PROCESSING"
     confirmed = tickets.update_ticket(
         ticket_id, "RESOLVED", "frontdesk-1", note="工作人员确认维修结果"
@@ -331,3 +331,79 @@ def test_task_transition_reports_ticket_sync_failure(services, monkeypatch):
     retry = workflow.sync_ticket_status(ticket["ticket_id"])
     assert retry["ok"] is True
     assert tickets.get_ticket(ticket["ticket_id"], staff=True)["ticket"]["status"] == "ASSIGNED"
+
+
+
+def test_terminal_ticket_is_reused_without_creating_another_task(services):
+    tickets, tasks, workflow = services
+    payload = ticket_payload("ROOM_MAINTENANCE", "permanent-dedup")
+    first = workflow.submit_service_request(payload)
+    ticket_id = first["ticket"]["ticket_id"]
+    task_id = first["tasks"][0]["task_id"]
+
+    for status in ("ACCEPTED", "IN_PROGRESS", "COMPLETED"):
+        kwargs = {"result_summary": "维修已完成"} if status == "COMPLETED" else {}
+        assert workflow.transition_task(
+            task_id, status, "staff-1", "DEMO_STAFF", **kwargs
+        )["ok"] is True
+
+    assert tickets.get_ticket(ticket_id, staff=True)["ticket"]["status"] == "PROCESSING"
+
+    # A fresh operation/idempotency key simulates a later progress enquiry
+    # being misrouted into the service-request submission path.
+    retry_payload = dict(payload)
+    retry_payload["idempotency_key"] = "guest:later-progress-enquiry:ticket"
+    retry_payload["operation_id"] = "later-progress-enquiry"
+    second = workflow.submit_service_request(retry_payload)
+
+    assert second["ok"] is True
+    assert second["ticket"]["ticket_id"] == ticket_id
+    assert second["ticket_created"] is False
+    assert second["task_created"] is False
+    assert [task["task_id"] for task in second["tasks"]] == [task_id]
+    assert len(tasks.list_tasks(ticket_id=ticket_id)) == 1
+
+
+def test_completed_tasks_wait_for_explicit_ticket_resolution(services):
+    tickets, tasks, workflow, ticket, task = _create_linked_maintenance(
+        services, "manual-resolution"
+    )
+    for status in ("ACCEPTED", "IN_PROGRESS", "COMPLETED"):
+        kwargs = {"result_summary": "维修已完成"} if status == "COMPLETED" else {}
+        assert workflow.transition_task(
+            task["task_id"], status, "staff-1", "DEMO_STAFF", **kwargs
+        )["ok"] is True
+
+    assert tickets.get_ticket(ticket["ticket_id"], staff=True)["ticket"]["status"] == "PROCESSING"
+    resolved = tickets.update_ticket(
+        ticket["ticket_id"], "RESOLVED", "frontdesk-1",
+        note="工作人员已确认住客问题解决",
+    )
+    assert resolved["ok"] is True
+    assert resolved["ticket"]["status"] == "RESOLVED"
+
+
+def test_canonical_ticket_lookup_reuses_terminal_ticket(services):
+    tickets, _, _ = services
+    original = tickets.create_ticket(
+        "CUST-WORKFLOW", "空调不制冷", "STAY_SERVICE",
+        booking_id="BOOK-CANONICAL",
+        idempotency_key="canonical-first",
+        metadata={"issue_type": "ROOM_MAINTENANCE"},
+    )
+    ticket_id = original["ticket"]["ticket_id"]
+    assert tickets.update_ticket(ticket_id, "PROCESSING", "staff")["ok"] is True
+    assert tickets.update_ticket(ticket_id, "RESOLVED", "staff")["ok"] is True
+
+    repeated = tickets.create_ticket(
+        "CUST-WORKFLOW", "再次询问空调维修进度", "STAY_SERVICE",
+        booking_id="BOOK-CANONICAL",
+        idempotency_key="canonical-second",
+        metadata={"issue_type": "ROOM_MAINTENANCE"},
+    )
+    assert repeated["ok"] is True
+    assert repeated["created"] is False
+    assert repeated["ticket"]["ticket_id"] == ticket_id
+    assert tickets.get_ticket_by_booking_issue(
+        "BOOK-CANONICAL", "ROOM_MAINTENANCE", "CUST-WORKFLOW"
+    )["ticket_id"] == ticket_id
