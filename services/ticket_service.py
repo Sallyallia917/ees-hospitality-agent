@@ -126,7 +126,8 @@ class TicketService:
                     history_json TEXT NOT NULL,
                     metadata_json TEXT NOT NULL DEFAULT '{}',
                     operation_id TEXT,
-                    issue_type TEXT
+                    issue_type TEXT,
+                    duplicate_of_ticket_id TEXT REFERENCES tickets(ticket_id) ON DELETE RESTRICT
                 )
             """)
             columns = {
@@ -140,6 +141,11 @@ class TicketService:
                 conn.execute("ALTER TABLE tickets ADD COLUMN operation_id TEXT")
             if "issue_type" not in columns:
                 conn.execute("ALTER TABLE tickets ADD COLUMN issue_type TEXT")
+            if "duplicate_of_ticket_id" not in columns:
+                conn.execute(
+                    "ALTER TABLE tickets ADD COLUMN duplicate_of_ticket_id TEXT "
+                    "REFERENCES tickets(ticket_id) ON DELETE RESTRICT"
+                )
 
             # Backfill the new authoritative column without changing ticket IDs or history.
             rows = conn.execute(
@@ -186,15 +192,27 @@ class TicketService:
                     + json.dumps(details, ensure_ascii=False)
                 )
 
-            conn.execute("""
-                CREATE UNIQUE INDEX IF NOT EXISTS uq_active_ticket_booking_issue
-                ON tickets (booking_id, issue_type)
-                WHERE booking_id IS NOT NULL
-                  AND TRIM(booking_id) <> ''
+            # Permanent uniqueness applies only to canonical tickets. During a
+            # legacy migration window duplicates may still exist; keep the app
+            # bootable and let the explicit migration script reconcile them.
+            canonical_duplicates = conn.execute("""
+                SELECT booking_id, issue_type, COUNT(*) AS total
+                FROM tickets
+                WHERE booking_id IS NOT NULL AND TRIM(booking_id) <> ''
                   AND issue_type IS NOT NULL
-                  AND status IN ('SUBMITTED', 'ASSIGNED', 'PROCESSING',
-                                 'PENDING_USER', 'ESCALATED')
-            """)
+                  AND duplicate_of_ticket_id IS NULL
+                GROUP BY booking_id, issue_type
+                HAVING COUNT(*) > 1
+            """).fetchall()
+            if not canonical_duplicates:
+                conn.execute("""
+                    CREATE UNIQUE INDEX IF NOT EXISTS uq_canonical_ticket_booking_issue
+                    ON tickets (booking_id, issue_type)
+                    WHERE booking_id IS NOT NULL
+                      AND TRIM(booking_id) <> ''
+                      AND issue_type IS NOT NULL
+                      AND duplicate_of_ticket_id IS NULL
+                """)
 
     @staticmethod
     def _now():
@@ -294,9 +312,8 @@ class TicketService:
                 existing = conn.execute("""
                     SELECT * FROM tickets
                     WHERE booking_id=? AND issue_type=?
-                      AND status IN ('SUBMITTED', 'ASSIGNED', 'PROCESSING',
-                                     'PENDING_USER', 'ESCALATED')
-                    ORDER BY created_at DESC LIMIT 1
+                      AND duplicate_of_ticket_id IS NULL
+                    ORDER BY created_at ASC, ticket_id ASC LIMIT 1
                 """, (normalized_booking_id, issue_type)).fetchone()
                 if existing:
                     return {
@@ -329,6 +346,7 @@ class TicketService:
         sql = """
             SELECT * FROM tickets
             WHERE guest_id=?
+              AND duplicate_of_ticket_id IS NULL
               AND status IN ('SUBMITTED', 'ASSIGNED', 'PROCESSING',
                              'PENDING_USER', 'ESCALATED')
         """
@@ -405,27 +423,45 @@ class TicketService:
             ).fetchone()
             return {"ok": True, "ticket": self._row(updated)}
 
-    def get_active_ticket(self, booking_id, issue_type, guest_id=None):
-        """Return the active ticket for a booking/issue pair, optionally owner-scoped."""
+    def get_ticket_by_booking_issue(self, booking_id, issue_type, guest_id=None):
+        """Return the canonical ticket for a booking/issue pair in any lifecycle state."""
         normalized_issue_type = normalize_issue_type(issue_type)
+        sql = """
+            SELECT * FROM tickets
+            WHERE booking_id=? AND issue_type=?
+              AND duplicate_of_ticket_id IS NULL
+        """
+        params = [str(booking_id), normalized_issue_type]
+        if guest_id is not None:
+            sql += " AND guest_id=?"
+            params.append(str(guest_id))
+        sql += " ORDER BY created_at ASC, ticket_id ASC LIMIT 1"
         with self._connection() as conn:
-            if guest_id is None:
-                row = conn.execute("""
-                    SELECT * FROM tickets
-                    WHERE booking_id=? AND issue_type=?
-                      AND status IN ('SUBMITTED', 'ASSIGNED', 'PROCESSING',
-                                     'PENDING_USER', 'ESCALATED')
-                    ORDER BY created_at DESC LIMIT 1
-                """, (str(booking_id), normalized_issue_type)).fetchone()
-            else:
-                row = conn.execute("""
-                    SELECT * FROM tickets
-                    WHERE booking_id=? AND issue_type=? AND guest_id=?
-                      AND status IN ('SUBMITTED', 'ASSIGNED', 'PROCESSING',
-                                     'PENDING_USER', 'ESCALATED')
-                    ORDER BY created_at DESC LIMIT 1
-                """, (str(booking_id), normalized_issue_type, str(guest_id))).fetchone()
+            row = conn.execute(sql, params).fetchone()
         return self._row(row) if row else None
+
+    def get_active_ticket(self, booking_id, issue_type, guest_id=None):
+        """Backward-compatible active-only lookup; new flows should use canonical lookup."""
+        item = self.get_ticket_by_booking_issue(booking_id, issue_type, guest_id)
+        return item if item and item.get("status") in ACTIVE_STATUSES else None
+
+    def get_canonical_ticket_by_id(self, ticket_id, guest_id=None):
+        """Resolve a historical duplicate ID to its canonical Ticket, owner-scoped."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM tickets WHERE ticket_id=?", (str(ticket_id),)
+            ).fetchone()
+            if row is None or (guest_id is not None and row["guest_id"] != str(guest_id)):
+                return None
+            canonical_id = row["duplicate_of_ticket_id"]
+            if canonical_id:
+                row = conn.execute(
+                    "SELECT * FROM tickets WHERE ticket_id=? AND duplicate_of_ticket_id IS NULL",
+                    (str(canonical_id),),
+                ).fetchone()
+        if row is None or (guest_id is not None and row["guest_id"] != str(guest_id)):
+            return None
+        return self._row(row)
 
     def get_ticket(self, ticket_id, guest_id=None, staff=False):
         with self._connection() as conn:
@@ -436,17 +472,20 @@ class TicketService:
             return {"ok": False, "error": "not_found"}
         return {"ok": True, "ticket": self._row(row)}
 
-    def list_tickets(self, guest_id=None, staff=False, limit=100):
+    def list_tickets(self, guest_id=None, staff=False, limit=100, include_duplicates=False):
         with self._connection() as conn:
+            where = "" if include_duplicates else " WHERE duplicate_of_ticket_id IS NULL"
             if staff:
                 rows = conn.execute(
-                    "SELECT * FROM tickets ORDER BY created_at DESC LIMIT ?", (int(limit),)
+                    "SELECT * FROM tickets" + where + " ORDER BY created_at DESC LIMIT ?",
+                    (int(limit),),
                 ).fetchall()
             else:
-                rows = conn.execute(
-                    "SELECT * FROM tickets WHERE guest_id=? ORDER BY created_at DESC LIMIT ?",
-                    (str(guest_id or ""), int(limit)),
-                ).fetchall()
+                sql = "SELECT * FROM tickets WHERE guest_id=?"
+                if not include_duplicates:
+                    sql += " AND duplicate_of_ticket_id IS NULL"
+                sql += " ORDER BY created_at DESC LIMIT ?"
+                rows = conn.execute(sql, (str(guest_id or ""), int(limit))).fetchall()
         return [self._row(row) for row in rows]
 
     def update_ticket(self, ticket_id, status, actor, note="", assigned_to=None):
