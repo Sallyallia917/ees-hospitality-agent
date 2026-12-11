@@ -50,7 +50,9 @@ class ServiceWorkflow:
 
         statuses = {str(task.get("status") or "").upper() for task in tasks}
         if statuses == {"COMPLETED"}:
-            return "RESOLVED"
+            # Task completion is evidence of execution, not guest acceptance.
+            # Keep the Ticket in PROCESSING until a staff member confirms resolution.
+            return "PROCESSING"
         if "BLOCKED" in statuses or "CANCELLED" in statuses:
             return "ESCALATED"
         if statuses.intersection({"IN_PROGRESS", "PENDING_REVIEW"}):
@@ -66,6 +68,15 @@ class ServiceWorkflow:
         ticket_result = self.ticket_service.get_ticket(ticket_id, staff=True)
         if not ticket_result.get("ok"):
             return {"ok": False, "error": "ticket_not_found"}
+        canonical = self.ticket_service.get_canonical_ticket_by_id(ticket_id)
+        if canonical is None:
+            return {"ok": False, "error": "ticket_not_found"}
+        if canonical["ticket_id"] != ticket_id:
+            return {
+                "ok": True, "changed": False, "ticket": canonical,
+                "reason": "duplicate_ticket_is_read_only",
+            }
+        ticket_id = canonical["ticket_id"]
 
         tasks = self.task_service.list_tasks(ticket_id=ticket_id)
         target_status = self._ticket_status_for_tasks(tasks)
@@ -176,7 +187,12 @@ class ServiceWorkflow:
         if not ticket_result.get("ok"):
             return {"ok": False, "error": "not_found"}
 
-        ticket = ticket_result["ticket"]
+        ticket = self.ticket_service.get_canonical_ticket_by_id(
+            ticket_id, guest_id=guest_id
+        )
+        if ticket is None:
+            return {"ok": False, "error": "not_found"}
+        ticket_id = ticket["ticket_id"]
         tasks = self.task_service.list_tasks(ticket_id=ticket_id)
         safe_tasks = [
             {
@@ -208,7 +224,11 @@ class ServiceWorkflow:
                 "CLOSED": "工单已关闭",
             }.get(ticket["status"], "等待工作人员处理")
         elif statuses == {"COMPLETED"}:
-            progress_label = "所有服务事项均已完成"
+            progress_label = (
+                "服务任务已完成，等待工作人员确认结果"
+                if ticket["status"] not in {"RESOLVED", "CLOSED"}
+                else "所有服务事项均已完成"
+            )
         elif "BLOCKED" in statuses:
             progress_label = "服务处理中遇到问题，工作人员正在协调"
         elif "CANCELLED" in statuses:
@@ -256,6 +276,21 @@ class ServiceWorkflow:
                 "tasks": [],
                 "task_required": False,
                 "ticket_created": bool(ticket_result.get("created")),
+                "task_created": False,
+            }
+
+        existing_tasks = self.task_service.list_tasks(ticket_id=ticket["ticket_id"])
+        if ticket["status"] in {"RESOLVED", "CLOSED", "CANCELLED"}:
+            # A replay/progress enquiry against a terminal Ticket must never
+            # reopen it or create a fresh operational Task.
+            return {
+                "ok": True,
+                "ticket": ticket,
+                "tasks": existing_tasks,
+                "task_required": bool(existing_tasks),
+                "ticket_created": bool(ticket_result.get("created")),
+                "task_created": False,
+                "reused_terminal_ticket": True,
             }
 
         # Ticket ID scopes the task key. Replaying the same confirmed request

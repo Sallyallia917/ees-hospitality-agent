@@ -207,11 +207,16 @@ class TaskService:
         now = self._now()
         with self._connection(write=True) as conn:
             ticket = conn.execute(
-                "SELECT ticket_id, status FROM tickets WHERE ticket_id=?",
+                "SELECT ticket_id, status, duplicate_of_ticket_id FROM tickets WHERE ticket_id=?",
                 (ticket_id,),
             ).fetchone()
             if ticket is None:
                 return {"ok": False, "error": "ticket_not_found"}
+            if ticket["duplicate_of_ticket_id"]:
+                return {
+                    "ok": False, "error": "duplicate_ticket_read_only",
+                    "canonical_ticket_id": ticket["duplicate_of_ticket_id"],
+                }
 
             # Resolve retries before checking current ticket status: a request
             # that already created a task must remain safely replayable even
@@ -270,22 +275,30 @@ class TaskService:
             ).fetchone()
         return self._task_row(row)
 
-    def list_tasks(self, ticket_id=None, department=None, assignee_id=None, status=None, limit=100):
+    def list_tasks(
+        self, ticket_id=None, department=None, assignee_id=None, status=None,
+        limit=100, include_duplicate_tickets=False,
+    ):
         clauses = []
         params = []
         for column, value in (
-            ("ticket_id", ticket_id),
-            ("department", str(department).upper() if department else None),
-            ("assignee_id", assignee_id),
-            ("status", str(status).upper() if status else None),
+            ("t.ticket_id", ticket_id),
+            ("t.department", str(department).upper() if department else None),
+            ("t.assignee_id", assignee_id),
+            ("t.status", str(status).upper() if status else None),
         ):
             if value is not None:
                 clauses.append(column + "=?")
                 params.append(str(value))
-        sql = "SELECT * FROM tasks"
+        if not include_duplicate_tickets:
+            clauses.append("tk.duplicate_of_ticket_id IS NULL")
+        sql = (
+            "SELECT t.* FROM tasks AS t "
+            "JOIN tickets AS tk ON tk.ticket_id=t.ticket_id"
+        )
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at DESC LIMIT ?"
+        sql += " ORDER BY t.created_at DESC LIMIT ?"
         params.append(max(1, min(int(limit), 500)))
         with self._connection() as conn:
             rows = conn.execute(sql, params).fetchall()
@@ -307,11 +320,19 @@ class TaskService:
 
         now = self._now()
         with self._connection(write=True) as conn:
-            row = conn.execute(
-                "SELECT * FROM tasks WHERE task_id=?", (str(task_id),)
-            ).fetchone()
+            row = conn.execute("""
+                SELECT t.*, tk.duplicate_of_ticket_id
+                FROM tasks AS t
+                JOIN tickets AS tk ON tk.ticket_id=t.ticket_id
+                WHERE t.task_id=?
+            """, (str(task_id),)).fetchone()
             if row is None:
                 return {"ok": False, "error": "not_found"}
+            if row["duplicate_of_ticket_id"]:
+                return {
+                    "ok": False, "error": "duplicate_ticket_task_read_only",
+                    "canonical_ticket_id": row["duplicate_of_ticket_id"],
+                }
             current = row["status"]
             if new_status not in TASK_TRANSITIONS.get(current, set()):
                 return {
