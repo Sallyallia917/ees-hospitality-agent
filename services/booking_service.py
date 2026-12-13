@@ -88,7 +88,9 @@ class BookingService:
         detail = {
             "booking": {k: booking.get(k) for k in (
                 "booking_id","booking_status","room_type","check_in","check_out","guest_count",
-                "breakfast_entitlement","parking_entitlement","source_channel"
+                "breakfast_entitlement","parking_entitlement","source_channel","created_at",
+                "cancellation_policy_id","paid_amount_cents","currency","already_refunded_amount_cents",
+                "cancellation_policy_snapshot","synthetic_payment_data"
             )},
             "property": ({k: prop.get(k) for k in ("property_id","property_name","property_type","location","facilities","check_in_instructions")} if prop else None),
             "cancellation_policy": ({k: policy.get(k) for k in ("policy_id","version","timezone","effective_from","effective_to","windows")} if policy else None),
