@@ -306,7 +306,7 @@ class TaskService:
 
     def transition_task(
         self, task_id, new_status, actor_id, actor_role,
-        note="", assignee_id=None, result_summary=None,
+        note="", assignee_id=None, result_summary=None, result_evidence=None,
     ):
         new_status = str(new_status or "").strip().upper()
         actor_id = str(actor_id or "").strip()
@@ -317,6 +317,50 @@ class TaskService:
             return {"ok": False, "error": "actor_and_role_required"}
         if new_status == "COMPLETED" and not str(result_summary or "").strip():
             return {"ok": False, "error": "result_summary_required"}
+
+        evidence = result_evidence or {}
+        if new_status == "COMPLETED":
+            with self._connection() as conn:
+                task_type_row = conn.execute(
+                    "SELECT task_type FROM tasks WHERE task_id=?", (str(task_id),)
+                ).fetchone()
+            if task_type_row is None:
+                return {"ok": False, "error": "not_found"}
+            task_type = task_type_row["task_type"]
+            required_evidence = {
+                "REFUND_POLICY_REVIEW": (
+                    "policy_id", "policy_version", "source_reference", "conclusion"
+                ),
+                "REFUND_VERIFICATION": (
+                    "paid_amount_cents", "already_refunded_amount_cents",
+                    "refundable_amount_cents", "currency", "verification_reference", "conclusion"
+                ),
+            }.get(task_type, ())
+            if required_evidence:
+                if not isinstance(evidence, dict):
+                    return {"ok": False, "error": "structured_evidence_required"}
+                missing_evidence = [
+                    key for key in required_evidence
+                    if evidence.get(key) is None or str(evidence.get(key)).strip() == ""
+                ]
+                if missing_evidence:
+                    return {
+                        "ok": False, "error": "refund_evidence_incomplete",
+                        "missing_fields": missing_evidence,
+                    }
+                if task_type == "REFUND_VERIFICATION":
+                    try:
+                        amounts = (
+                            int(evidence["paid_amount_cents"]),
+                            int(evidence["already_refunded_amount_cents"]),
+                            int(evidence["refundable_amount_cents"]),
+                        )
+                        if any(value < 0 for value in amounts):
+                            raise ValueError("negative_amount")
+                        if amounts[1] > amounts[0] or amounts[2] > amounts[0] - amounts[1]:
+                            raise ValueError("refund_amount_exceeds_balance")
+                    except (TypeError, ValueError):
+                        return {"ok": False, "error": "refund_amount_evidence_invalid"}
 
         now = self._now()
         with self._connection(write=True) as conn:
@@ -350,6 +394,7 @@ class TaskService:
                 "note": str(note or ""),
                 "assignee_id": next_assignee,
                 "result_summary": next_result,
+                "result_evidence": evidence if new_status == "COMPLETED" else None,
             }
             sequence_no = conn.execute(
                 "SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM task_events WHERE task_id=?",
