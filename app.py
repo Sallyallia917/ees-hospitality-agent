@@ -75,6 +75,7 @@ if "ees_service_workflow" not in st.session_state:
     st.session_state.ees_service_workflow = ServiceWorkflow(
         st.session_state.ees_ticket_service,
         st.session_state.ees_task_service,
+        st.session_state.ees_refund_case_service,
     )
 
 st.session_state.ees_conversation_orchestrator.service_workflow = (
