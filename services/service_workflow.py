@@ -38,9 +38,10 @@ GUEST_TASK_STATUS_LABELS = {
 class ServiceWorkflow:
     """Coordinate Ticket lifecycle with linked staff Task execution."""
 
-    def __init__(self, ticket_service, task_service):
+    def __init__(self, ticket_service, task_service, refund_case_service=None):
         self.ticket_service = ticket_service
         self.task_service = task_service
+        self.refund_case_service = refund_case_service
 
     @staticmethod
     def _ticket_status_for_tasks(tasks):
@@ -174,10 +175,34 @@ class ServiceWorkflow:
         if not result.get("ok"):
             return result
 
+        refund_case_sync = None
+        updated_task = result.get("task") or {}
+        if (
+            new_status == "COMPLETED"
+            and updated_task.get("task_type") in {"REFUND_POLICY_REVIEW", "REFUND_VERIFICATION"}
+            and self.refund_case_service is not None
+        ):
+            refund_case = self.refund_case_service.get_by_ticket(task["ticket_id"])
+            if refund_case:
+                target_case_status = (
+                    "PENDING_VERIFICATION"
+                    if updated_task.get("task_type") == "REFUND_POLICY_REVIEW"
+                    else "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION"
+                )
+                refund_case_sync = self.refund_case_service.update_status(
+                    refund_case["refund_case_id"], target_case_status,
+                    actor_id=actor_id,
+                    note="退款核验任务已完成；尚未执行真实退款。",
+                )
+                if not refund_case_sync.get("ok"):
+                    result["refund_case_sync"] = refund_case_sync
+
         ticket_sync = self.sync_ticket_status(
             task["ticket_id"], actor_id=actor_id
         )
         result["ticket_sync"] = ticket_sync
+        if refund_case_sync is not None:
+            result["refund_case_sync"] = refund_case_sync
         return result
 
     def get_guest_ticket_progress(self, ticket_id, guest_id):
