@@ -32,7 +32,7 @@ def test_policy_query_returns_policy_not_unrelated_booking_fields():
     assert result["handled"] is True
     assert result["action"] == "select_booking_for_policy"
     selected = agent.handle_booking_query(
-        "高级双床房", principal=principal(),
+        "第一笔", principal=principal(),
         history=[{"intent": "cancellation_policy_inquiry"}], context=context
     )
     assert selected["action"] == "booking_policy_lookup"
@@ -47,7 +47,7 @@ def test_cancel_request_requires_order_selection_and_explicit_confirmation(tmp_p
     assert first["status"] == "needs_clarification"
     assert context["pending_action"] == "select_transaction"
     selected = agent.handle_booking_query(
-        "高级双床房", principal=principal(),
+        "第一笔", principal=principal(),
         history=[{"intent": "transaction_request"}], context=context
     )
     assert selected["status"] == "awaiting_confirmation"
@@ -68,7 +68,7 @@ def test_booking_issue_asks_order_then_issue_details():
     first = agent.handle_booking_query("订单订错了", principal=principal(), context=context)
     assert first["status"] == "needs_clarification"
     selected = agent.handle_booking_query(
-        "高级双床房", principal=principal(),
+        "第一笔", principal=principal(),
         history=[{"intent": "booking_issue"}], context=context
     )
     assert selected["status"] == "awaiting_ticket_confirmation"
@@ -98,7 +98,7 @@ def test_refund_confirmation_automatically_creates_conversation_ticket(tmp_path)
     context = {}
     first = agent.handle_booking_query("我要给订错的订单申请退款", principal=principal(), context=context)
     assert first["status"] == "needs_clarification"
-    selected = agent.handle_booking_query("高级双床房", principal=principal(), history=[{"intent": "transaction_request"}], context=context)
+    selected = agent.handle_booking_query("第一笔", principal=principal(), history=[{"intent": "transaction_request"}], context=context)
     assert selected["status"] == "awaiting_confirmation"
     confirmed = agent.handle_booking_query("确认退款", principal=principal(), history=[{"intent": "transaction_request"}], context=context)
     assert confirmed["status"] == "ticket_created"
