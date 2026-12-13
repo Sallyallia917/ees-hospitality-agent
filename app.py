@@ -1,5 +1,6 @@
 from datetime import date
 import hmac
+import json
 import os
 import uuid
 from pathlib import Path
@@ -425,10 +426,30 @@ with tab_tickets:
                         "处理备注", key=f"staff_task_note_{selected_task_id}"
                     )
                     task_result_summary = st.text_area(
-                        "执行结果（完成任务时必填）",
+                        "执行结果摘要（完成任务时必填）",
                         key=f"staff_task_result_{selected_task_id}",
                     )
+                    refund_evidence_text = ""
+                    if selected_task.get("task_type") == "REFUND_POLICY_REVIEW":
+                        refund_evidence_text = st.text_area(
+                            "政策核验结构化证据（JSON）",
+                            value='{"policy_id":"","policy_version":"","source_reference":"","conclusion":""}',
+                            key=f"refund_policy_evidence_{selected_task_id}",
+                        )
+                    elif selected_task.get("task_type") == "REFUND_VERIFICATION":
+                        refund_evidence_text = st.text_area(
+                            "退款核验结构化证据（JSON）",
+                            value='{"paid_amount_cents":0,"already_refunded_amount_cents":0,"refundable_amount_cents":0,"currency":"CNY","verification_reference":"","conclusion":""}',
+                            key=f"refund_verification_evidence_{selected_task_id}",
+                        )
                     if st.button("保存任务状态", key=f"staff_task_update_{selected_task_id}"):
+                        evidence = None
+                        if next_task_status == "COMPLETED" and refund_evidence_text.strip():
+                            try:
+                                evidence = json.loads(refund_evidence_text)
+                            except json.JSONDecodeError:
+                                st.error("退款核验证据必须是有效 JSON。")
+                                st.stop()
                         updated_task = st.session_state.ees_service_workflow.transition_task(
                             selected_task_id,
                             next_task_status,
@@ -445,6 +466,7 @@ with tab_tickets:
                                 if next_task_status == "COMPLETED"
                                 else None
                             ),
+                            result_evidence=evidence,
                         )
                         if updated_task.get("ok"):
                             ticket_sync = updated_task.get("ticket_sync") or {}
