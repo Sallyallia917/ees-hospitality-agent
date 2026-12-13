@@ -149,7 +149,7 @@ class ServiceWorkflow:
 
     def transition_task(
         self, task_id, new_status, actor_id, actor_role,
-        note="", assignee_id=None, result_summary=None,
+        note="", assignee_id=None, result_summary=None, result_evidence=None,
     ):
         """Transition a Task, then project its aggregate state onto the Ticket.
 
@@ -169,6 +169,7 @@ class ServiceWorkflow:
             note=note,
             assignee_id=assignee_id,
             result_summary=result_summary,
+            result_evidence=result_evidence,
         )
         if not result.get("ok"):
             return result
