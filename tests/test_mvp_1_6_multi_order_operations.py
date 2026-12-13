@@ -21,8 +21,10 @@ def start_cancel(agent, context, history):
     assert selected["status"] == "awaiting_confirmation"
     return selected["data"]["booking"]["booking_id"]
 
-def test_two_cancellations_in_one_conversation_use_distinct_orders():
-    agent, context = ConversationOrchestrator(), {}
+def test_two_cancellations_in_one_conversation_use_distinct_orders(tmp_path):
+    from tests.refund_test_utils import build_refund_enabled_orchestrator
+    agent, _, _, _ = build_refund_enabled_orchestrator(tmp_path / "multi-cancel.sqlite3")
+    context = {}
     history = [{"intent": "transaction_request"}]
     first_id = start_cancel(agent, context, history)
     confirmed_a = agent.handle_booking_query("确认", principal=principal(), history=history, context=context)
@@ -40,8 +42,10 @@ def test_two_cancellations_in_one_conversation_use_distinct_orders():
     assert confirmed_b["status"] == "ticket_created"
     assert [x["booking_id"] for x in context["booking_operations"]] == [first_id, second_id]
 
-def test_cancel_then_report_issue_on_another_order():
-    agent, context = ConversationOrchestrator(), {}
+def test_cancel_then_report_issue_on_another_order(tmp_path):
+    from tests.refund_test_utils import build_refund_enabled_orchestrator
+    agent, _, _, _ = build_refund_enabled_orchestrator(tmp_path / "cancel-issue.sqlite3")
+    context = {}
     history = [{"intent": "transaction_request"}]
     first_id = start_cancel(agent, context, history)
     agent.handle_booking_query("确认", principal=principal(), history=history, context=context)
@@ -59,8 +63,10 @@ def test_cancel_then_report_issue_on_another_order():
     assert final["status"] == "ticket_created"
     assert final["data"]["ticket"]["booking_id"] == second_id
 
-def test_rejecting_current_operation_does_not_erase_completed_operation():
-    agent, context = ConversationOrchestrator(), {}
+def test_rejecting_current_operation_does_not_erase_completed_operation(tmp_path):
+    from tests.refund_test_utils import build_refund_enabled_orchestrator
+    agent, _, _, _ = build_refund_enabled_orchestrator(tmp_path / "cancel-reject.sqlite3")
+    context = {}
     history = [{"intent": "transaction_request"}]
     first_id = start_cancel(agent, context, history)
     agent.handle_booking_query("确认", principal=principal(), history=history, context=context)
