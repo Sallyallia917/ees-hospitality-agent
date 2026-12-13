@@ -225,3 +225,81 @@ def test_service_workflow_syncs_refund_case_after_task_completion(tmp_path):
     updated_case = cases.get_by_ticket(ticket_id)
     assert updated_case["refund_status"] == "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION"
     assert tickets.get_ticket(ticket_id, staff=True)["ticket"]["status"] == "PROCESSING"
+
+def test_refund_policy_review_task_requires_policy_source_evidence(tmp_path):
+    _, tasks, _, _, _, task = _refund_services(tmp_path, "REFUND_POLICY_REVIEW")
+    tasks.transition_task(task["task_id"], "ACCEPTED", "staff-1", "FRONT_DESK")
+    tasks.transition_task(task["task_id"], "IN_PROGRESS", "staff-1", "FRONT_DESK")
+
+    missing = tasks.transition_task(
+        task["task_id"], "COMPLETED", "staff-1", "FRONT_DESK",
+        result_summary="已查到政策",
+    )
+    assert missing["ok"] is False
+    assert missing["error"] == "refund_evidence_incomplete"
+
+    evidence = {
+        "policy_id": "POLICY-REFUND-001-V1",
+        "policy_version": "1",
+        "source_reference": "ORDER-ARCHIVE-001",
+        "conclusion": "订单创建时适用政策已核实",
+    }
+    completed = tasks.transition_task(
+        task["task_id"], "COMPLETED", "staff-1", "FRONT_DESK",
+        result_summary="政策核验完成",
+        result_evidence=evidence,
+    )
+    assert completed["ok"] is True
+
+
+def test_guest_booking_detail_does_not_expose_payment_or_order_snapshot():
+    from datetime import datetime, timedelta, timezone
+    from services.booking_service import BookingService
+    from services.identity import Principal
+
+    now = datetime.now(timezone.utc)
+    principal = Principal(
+        principal_id="DEMO-PRINCIPAL-CUST-001",
+        customer_id="CUST-001",
+        auth_method="demo_pin",
+        authenticated_at=now.isoformat(),
+        expires_at=(now + timedelta(minutes=20)).isoformat(),
+    )
+    service = BookingService()
+    public_result = service.get_my_booking(principal, "DEMO-BOOKING-1001")
+    serialized = str(public_result["booking"])
+    assert "paid_amount_cents" not in serialized
+    assert "already_refunded_amount_cents" not in serialized
+    assert "cancellation_policy_snapshot" not in serialized
+    assert "synthetic_payment_data" not in serialized
+
+
+def test_internal_refund_booking_lookup_is_owner_authorized_and_separate():
+    from datetime import datetime, timedelta, timezone
+    from services.booking_service import BookingService
+    from services.identity import Principal
+
+    now = datetime.now(timezone.utc)
+    owner = Principal(
+        principal_id="DEMO-PRINCIPAL-CUST-001",
+        customer_id="CUST-001",
+        auth_method="demo_pin",
+        authenticated_at=now.isoformat(),
+        expires_at=(now + timedelta(minutes=20)).isoformat(),
+    )
+    other = Principal(
+        principal_id="DEMO-PRINCIPAL-CUST-002",
+        customer_id="CUST-002",
+        auth_method="demo_pin",
+        authenticated_at=now.isoformat(),
+        expires_at=(now + timedelta(minutes=20)).isoformat(),
+    )
+    service = BookingService()
+    allowed = service.get_my_refund_booking(owner, "DEMO-BOOKING-1001")
+    denied = service.get_my_refund_booking(other, "DEMO-BOOKING-1001")
+    assert allowed["status"] == "ok"
+    assert "paid_amount_cents" in allowed["booking"]
+    assert "cancellation_policy_snapshot" in allowed["booking"]
+    assert denied["status"] == "not_found"
+    assert denied["booking"] is None
+
