@@ -45,6 +45,14 @@ class RefundWorkflow:
             return {"ok": False, "error": "ticket_creation_failed",
                     "details": ticket_result.get("error")}
         ticket = ticket_result["ticket"]
+        ticket_metadata = ticket.get("metadata") or {}
+        if ticket_metadata.get("intent") != "cancel_or_refund":
+            return {
+                "ok": False,
+                "error": "existing_ticket_business_flow_conflict",
+                "ticket": ticket,
+                "details": "该订单已存在其他类型的同类工单；为避免混用业务对象，本次退款申请未挂接到该工单。",
+            }
         case_result = self.refund_case_service.create_case(
             ticket_id=ticket["ticket_id"],
             booking_id=booking.get("booking_id") or "",
