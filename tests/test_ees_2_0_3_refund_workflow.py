@@ -1,0 +1,227 @@
+from services.refund_case_service import RefundCaseService
+from services.refund_policy_evaluator import evaluate_refund
+from services.service_workflow import ServiceWorkflow
+from services.task_service import TaskService
+from services.ticket_service import TicketService
+
+
+POLICY = {
+    "policy_id": "POLICY-REFUND-001-V1",
+    "version": 1,
+    "timezone": "Asia/Shanghai",
+    "windows": [
+        {
+            "min_hours_before_checkin_exclusive": 168,
+            "max_hours_before_checkin_inclusive": None,
+            "fee_type": "none",
+            "fee_rate": 0,
+            "label": "超过168小时免费取消",
+        },
+        {
+            "min_hours_before_checkin_exclusive": 72,
+            "max_hours_before_checkin_inclusive": 168,
+            "fee_type": "percentage",
+            "fee_rate": 0.30,
+            "label": "72至168小时收取30%",
+        },
+        {
+            "min_hours_before_checkin_exclusive": None,
+            "max_hours_before_checkin_inclusive": 72,
+            "fee_type": "non_refundable",
+            "fee_rate": None,
+            "label": "72小时内不可取消",
+        },
+    ],
+}
+
+
+def booking(check_in, paid=128000, refunded=0):
+    return {
+        "booking_id": "DEMO-BOOKING-3001",
+        "booking_status": "confirmed",
+        "check_in": check_in,
+        "paid_amount_cents": paid,
+        "already_refunded_amount_cents": refunded,
+        "currency": "CNY",
+    }
+
+
+def test_refund_policy_full_refund_uses_order_time_snapshot():
+    result = evaluate_refund(
+        booking("2027-01-10T15:00:00+08:00"),
+        POLICY,
+        "2026-12-20T15:00:00+08:00",
+        POLICY,
+    )
+    assert result["decision"] == "FULL_REFUND"
+    assert result["refundable_amount_cents"] == 128000
+    assert result["penalty_amount_cents"] == 0
+    assert result["policy_source"] == "ORDER_TIME_SNAPSHOT"
+
+
+def test_refund_policy_partial_refund_calculates_cents():
+    result = evaluate_refund(
+        booking("2026-12-20T15:00:00+08:00", paid=200000),
+        POLICY,
+        "2026-12-15T15:00:00+08:00",
+        POLICY,
+    )
+    assert result["decision"] == "PARTIAL_REFUND"
+    assert result["penalty_amount_cents"] == 60000
+    assert result["refundable_amount_cents"] == 140000
+
+
+def test_refund_policy_non_refundable_window():
+    result = evaluate_refund(
+        booking("2026-12-15T15:00:00+08:00", paid=99000),
+        POLICY,
+        "2026-12-13T15:00:00+08:00",
+        POLICY,
+    )
+    assert result["decision"] == "NON_REFUNDABLE"
+    assert result["refundable_amount_cents"] == 0
+    assert result["penalty_amount_cents"] == 99000
+
+
+def test_missing_order_time_snapshot_requires_manual_review_even_if_current_policy_exists():
+    result = evaluate_refund(
+        booking("2027-01-10T15:00:00+08:00"),
+        POLICY,
+        "2026-12-20T15:00:00+08:00",
+        None,
+    )
+    assert result["decision"] == "MANUAL_REVIEW"
+    assert result["reason_code"] == "ORDER_POLICY_SNAPSHOT_MISSING"
+    assert result["refundable_amount_cents"] is None
+
+
+def test_current_policy_timezone_cannot_replace_missing_snapshot_timezone():
+    snapshot = {**POLICY, "timezone": None}
+    result = evaluate_refund(
+        booking("2027-01-10T15:00:00+08:00"),
+        POLICY,
+        "2026-12-20T15:00:00+08:00",
+        snapshot,
+    )
+    assert result["decision"] == "MANUAL_REVIEW"
+    assert result["reason_code"] == "POLICY_OR_INPUT_INVALID"
+
+
+def test_invalid_refund_history_requires_manual_review():
+    result = evaluate_refund(
+        booking("2027-01-10T15:00:00+08:00", paid=10000, refunded=12000),
+        POLICY,
+        "2026-12-20T15:00:00+08:00",
+        POLICY,
+    )
+    assert result["decision"] == "MANUAL_REVIEW"
+    assert result["reason_code"] == "INVALID_REFUND_HISTORY"
+
+
+def _refund_services(tmp_path, task_type="REFUND_VERIFICATION"):
+    db = tmp_path / "refund.sqlite3"
+    tickets = TicketService(db)
+    tasks = TaskService(db)
+    cases = RefundCaseService(db)
+    ticket_result = tickets.create_ticket(
+        "guest-1",
+        "住客确认申请取消退款",
+        category="TRANSACTION_ORDER",
+        booking_id="BOOK-REFUND-1",
+        idempotency_key="refund-ticket-1",
+        metadata={"intent": "cancel_or_refund", "issue_type": "CANCELLATION_REFUND"},
+    )
+    ticket_id = ticket_result["ticket"]["ticket_id"]
+    case = cases.create_case(
+        ticket_id=ticket_id,
+        booking_id="BOOK-REFUND-1",
+        guest_id="guest-1",
+        decision={"decision": "FULL_REFUND"},
+        booking_snapshot={"paid_amount_cents": 128000},
+        policy_snapshot=POLICY,
+    )["case"]
+    task = tasks.create_task(
+        ticket_id=ticket_id,
+        task_type=task_type,
+        department="FINANCE" if task_type == "REFUND_VERIFICATION" else "FRONT_DESK",
+        title="退款核验" if task_type == "REFUND_VERIFICATION" else "政策核验",
+        idempotency_key="refund-task-1",
+    )["task"]
+    return tickets, tasks, cases, ticket_id, case, task
+
+
+def test_refund_verification_task_cannot_complete_without_structured_evidence(tmp_path):
+    _, tasks, _, _, _, task = _refund_services(tmp_path)
+    tasks.transition_task(task["task_id"], "ACCEPTED", "staff-1", "FINANCE")
+    tasks.transition_task(task["task_id"], "IN_PROGRESS", "staff-1", "FINANCE")
+
+    result = tasks.transition_task(
+        task["task_id"], "COMPLETED", "staff-1", "FINANCE",
+        result_summary="退款已核验",
+    )
+    assert result["ok"] is False
+    assert result["error"] == "refund_evidence_incomplete"
+    assert "paid_amount_cents" in result["missing_fields"]
+
+
+def test_refund_verification_rejects_amounts_exceeding_paid_balance(tmp_path):
+    _, tasks, _, _, _, task = _refund_services(tmp_path)
+    tasks.transition_task(task["task_id"], "ACCEPTED", "staff-1", "FINANCE")
+    tasks.transition_task(task["task_id"], "IN_PROGRESS", "staff-1", "FINANCE")
+    evidence = {
+        "paid_amount_cents": 10000,
+        "already_refunded_amount_cents": 2000,
+        "refundable_amount_cents": 9000,
+        "currency": "CNY",
+        "verification_reference": "PAYMENT-VERIFY-001",
+        "conclusion": "核验完成",
+    }
+    result = tasks.transition_task(
+        task["task_id"], "COMPLETED", "staff-1", "FINANCE",
+        result_summary="已核验",
+        result_evidence=evidence,
+    )
+    assert result["ok"] is False
+    assert result["error"] == "refund_amount_evidence_invalid"
+
+
+def test_refund_case_status_is_audited_and_append_only(tmp_path):
+    _, _, cases, _, case, _ = _refund_services(tmp_path)
+    result = cases.update_status(
+        case["refund_case_id"],
+        "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION",
+        actor_id="staff-1",
+        note="核验完成，等待人工确认",
+    )
+    assert result["ok"] is True
+    assert result["case"]["refund_status"] == "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION"
+    events = cases.list_events(case["refund_case_id"])
+    assert [event["event_type"] for event in events] == [
+        "REFUND_CASE_CREATED", "REFUND_CASE_STATUS_CHANGED"
+    ]
+
+
+def test_service_workflow_syncs_refund_case_after_task_completion(tmp_path):
+    tickets, tasks, cases, ticket_id, case, task = _refund_services(tmp_path)
+    workflow = ServiceWorkflow(tickets, tasks, cases)
+    workflow.transition_task(task["task_id"], "ACCEPTED", "staff-1", "FINANCE")
+    workflow.transition_task(task["task_id"], "IN_PROGRESS", "staff-1", "FINANCE")
+
+    evidence = {
+        "paid_amount_cents": 128000,
+        "already_refunded_amount_cents": 0,
+        "refundable_amount_cents": 128000,
+        "currency": "CNY",
+        "verification_reference": "PAYMENT-VERIFY-001",
+        "conclusion": "符合演示订单政策，建议全额退款，等待人工确认",
+    }
+    result = workflow.transition_task(
+        task["task_id"], "COMPLETED", "staff-1", "FINANCE",
+        result_summary="退款资格和金额已核验，等待人工确认",
+        result_evidence=evidence,
+    )
+    assert result["ok"] is True
+    assert result["refund_case_sync"]["ok"] is True
+    updated_case = cases.get_by_ticket(ticket_id)
+    assert updated_case["refund_status"] == "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION"
+    assert tickets.get_ticket(ticket_id, staff=True)["ticket"]["status"] == "PROCESSING"
