@@ -39,9 +39,10 @@ def test_policy_query_returns_policy_not_unrelated_booking_fields():
     assert "取消政策" in selected["answer"] or "取消" in selected["answer"]
     assert "超过72小时" in selected["answer"]
 
-def test_cancel_request_requires_order_selection_and_explicit_confirmation():
+def test_cancel_request_requires_order_selection_and_explicit_confirmation(tmp_path):
+    from tests.refund_test_utils import build_refund_enabled_orchestrator
+    agent, _, _, _ = build_refund_enabled_orchestrator(tmp_path / "cancel-flow.sqlite3")
     context = {}
-    agent = ConversationOrchestrator()
     first = agent.handle_booking_query("我要取消我预定的房源", principal=principal(), context=context)
     assert first["status"] == "needs_clarification"
     assert context["pending_action"] == "select_transaction"
@@ -92,9 +93,8 @@ def test_candidate_selection_rejects_ambiguous_property_match():
 
 
 def test_refund_confirmation_automatically_creates_conversation_ticket(tmp_path):
-    from services.booking_service import BookingService
-    tickets = TicketService(tmp_path / "tickets.sqlite3")
-    agent = ConversationOrchestrator(booking_service=BookingService(), ticket_service=tickets)
+    from tests.refund_test_utils import build_refund_enabled_orchestrator
+    agent, tickets, _, _ = build_refund_enabled_orchestrator(tmp_path / "tickets.sqlite3")
     context = {}
     first = agent.handle_booking_query("我要给订错的订单申请退款", principal=principal(), context=context)
     assert first["status"] == "needs_clarification"
@@ -107,7 +107,7 @@ def test_refund_confirmation_automatically_creates_conversation_ticket(tmp_path)
     assert ticket["booking_id"] == selected["data"]["booking"]["booking_id"]
     assert ticket["metadata"]["source"] == "ai_conversation"
     assert ticket["metadata"]["user_confirmed"] is True
-    assert ticket["metadata"]["execution_boundary"] == "ticket_only_no_refund_execution"
+    assert ticket["metadata"]["execution_boundary"] == "no_payment_execution"
     assert len(tickets.list_tickets(guest_id="CUST-001")) == 1
 
 
