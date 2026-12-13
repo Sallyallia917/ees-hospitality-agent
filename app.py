@@ -18,6 +18,8 @@ from services.conversation_orchestrator import ConversationOrchestrator
 from services.ticket_service import TicketService, STATUSES
 from services.task_service import TaskService, TASK_TRANSITIONS
 from services.service_workflow import ServiceWorkflow
+from services.refund_case_service import RefundCaseService
+from services.refund_workflow import RefundWorkflow
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -50,6 +52,20 @@ if "ees_ticket_service" not in st.session_state:
 
 if "ees_task_service" not in st.session_state:
     st.session_state.ees_task_service = TaskService(ticket_db_path)
+
+if "ees_refund_case_service" not in st.session_state:
+    st.session_state.ees_refund_case_service = RefundCaseService(ticket_db_path)
+
+if "ees_refund_workflow" not in st.session_state:
+    st.session_state.ees_refund_workflow = RefundWorkflow(
+        st.session_state.ees_ticket_service,
+        st.session_state.ees_task_service,
+        st.session_state.ees_refund_case_service,
+    )
+
+st.session_state.ees_conversation_orchestrator.refund_workflow = (
+    st.session_state.ees_refund_workflow
+)
 
 st.session_state.ees_conversation_orchestrator.ticket_service = (
     st.session_state.ees_ticket_service
