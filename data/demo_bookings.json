@@ -1,6 +1,202 @@
 [
-  {"booking_id":"DEMO-BOOKING-1001","customer_id":"CUST-001","property_id":"DEMO-HOMESTAY-001","booking_status":"confirmed","room_type":"山景大床房","check_in":"2026-12-18T15:00:00+08:00","check_out":"2026-12-20T12:00:00+08:00","guest_count":2,"breakfast_entitlement":true,"parking_entitlement":"需现场确认","source_channel":"demo_direct","created_at":"2026-10-25T09:00:00+08:00","cancellation_policy_id":"POLICY-REFUND-001-V1"},
-  {"booking_id":"DEMO-BOOKING-1002","customer_id":"CUST-001","property_id":"DEMO-HOTEL-002","booking_status":"confirmed","room_type":"高级双床房","check_in":"2026-11-20T15:00:00+08:00","check_out":"2026-11-22T12:00:00+08:00","guest_count":1,"breakfast_entitlement":false,"parking_entitlement":"不含停车权益","source_channel":"demo_ota","created_at":"2026-10-28T10:30:00+08:00","cancellation_policy_id":"POLICY-REFUND-002-V1"},
-  {"booking_id":"DEMO-BOOKING-1003","customer_id":"CUST-001","property_id":"DEMO-HOMESTAY-001","booking_status":"completed","room_type":"庭院双床房","check_in":"2026-10-10T15:00:00+08:00","check_out":"2026-10-12T12:00:00+08:00","guest_count":2,"breakfast_entitlement":true,"parking_entitlement":"需现场确认","source_channel":"demo_direct","created_at":"2026-09-20T11:00:00+08:00","cancellation_policy_id":"POLICY-REFUND-001-V1"},
-  {"booking_id":"DEMO-BOOKING-2001","customer_id":"CUST-002","property_id":"DEMO-HOTEL-002","booking_status":"confirmed","room_type":"商务大床房","check_in":"2026-12-05T15:00:00+08:00","check_out":"2026-12-06T12:00:00+08:00","guest_count":1,"breakfast_entitlement":true,"parking_entitlement":"不含停车权益","source_channel":"demo_ota","created_at":"2026-10-29T08:00:00+08:00","cancellation_policy_id":"POLICY-REFUND-002-V1"}
+  {
+    "booking_id": "DEMO-BOOKING-1001",
+    "customer_id": "CUST-001",
+    "property_id": "DEMO-HOMESTAY-001",
+    "booking_status": "confirmed",
+    "room_type": "山景大床房",
+    "check_in": "2026-12-18T15:00:00+08:00",
+    "check_out": "2026-12-20T12:00:00+08:00",
+    "guest_count": 2,
+    "breakfast_entitlement": true,
+    "parking_entitlement": "需现场确认",
+    "source_channel": "demo_direct",
+    "created_at": "2026-10-25T09:00:00+08:00",
+    "cancellation_policy_id": "POLICY-REFUND-001-V1"
+  },
+  {
+    "booking_id": "DEMO-BOOKING-1002",
+    "customer_id": "CUST-001",
+    "property_id": "DEMO-HOTEL-002",
+    "booking_status": "confirmed",
+    "room_type": "高级双床房",
+    "check_in": "2026-11-20T15:00:00+08:00",
+    "check_out": "2026-11-22T12:00:00+08:00",
+    "guest_count": 1,
+    "breakfast_entitlement": false,
+    "parking_entitlement": "不含停车权益",
+    "source_channel": "demo_ota",
+    "created_at": "2026-10-28T10:30:00+08:00",
+    "cancellation_policy_id": "POLICY-REFUND-002-V1"
+  },
+  {
+    "booking_id": "DEMO-BOOKING-1003",
+    "customer_id": "CUST-001",
+    "property_id": "DEMO-HOMESTAY-001",
+    "booking_status": "completed",
+    "room_type": "庭院双床房",
+    "check_in": "2026-10-10T15:00:00+08:00",
+    "check_out": "2026-10-12T12:00:00+08:00",
+    "guest_count": 2,
+    "breakfast_entitlement": true,
+    "parking_entitlement": "需现场确认",
+    "source_channel": "demo_direct",
+    "created_at": "2026-09-20T11:00:00+08:00",
+    "cancellation_policy_id": "POLICY-REFUND-001-V1"
+  },
+  {
+    "booking_id": "DEMO-BOOKING-2001",
+    "customer_id": "CUST-002",
+    "property_id": "DEMO-HOTEL-002",
+    "booking_status": "confirmed",
+    "room_type": "商务大床房",
+    "check_in": "2026-12-05T15:00:00+08:00",
+    "check_out": "2026-12-06T12:00:00+08:00",
+    "guest_count": 1,
+    "breakfast_entitlement": true,
+    "parking_entitlement": "不含停车权益",
+    "source_channel": "demo_ota",
+    "created_at": "2026-10-29T08:00:00+08:00",
+    "cancellation_policy_id": "POLICY-REFUND-002-V1"
+  },
+  {
+    "booking_id": "DEMO-BOOKING-3001",
+    "customer_id": "CUST-001",
+    "property_id": "DEMO-HOMESTAY-001",
+    "booking_status": "confirmed",
+    "room_type": "退款演示全额房型",
+    "check_in": "2027-01-10T15:00:00+08:00",
+    "check_out": "2027-01-12T12:00:00+08:00",
+    "guest_count": 2,
+    "breakfast_entitlement": true,
+    "parking_entitlement": "演示数据",
+    "source_channel": "demo_direct",
+    "created_at": "2026-12-13T08:00:00+08:00",
+    "cancellation_policy_id": "POLICY-REFUND-001-V1",
+    "paid_amount_cents": 128000,
+    "currency": "CNY",
+    "already_refunded_amount_cents": 0,
+    "cancellation_policy_snapshot": {
+      "policy_id": "POLICY-REFUND-001-V1",
+      "version": 1,
+      "timezone": "Asia/Shanghai",
+      "effective_from": "2026-01-01T00:00:00+08:00",
+      "effective_to": null,
+      "windows": [
+        {
+          "min_hours_before_checkin_exclusive": 168,
+          "max_hours_before_checkin_inclusive": null,
+          "fee_type": "none",
+          "fee_rate": 0,
+          "label": "距入住时间超过168小时：免费取消"
+        },
+        {
+          "min_hours_before_checkin_exclusive": 72,
+          "max_hours_before_checkin_inclusive": 168,
+          "fee_type": "percentage",
+          "fee_rate": 0.3,
+          "label": "距入住时间超过72小时且不超过168小时：收取订单金额30%"
+        },
+        {
+          "min_hours_before_checkin_exclusive": null,
+          "max_hours_before_checkin_inclusive": 72,
+          "fee_type": "non_refundable",
+          "fee_rate": null,
+          "label": "距入住时间不超过72小时：不可取消"
+        }
+      ]
+    },
+    "synthetic_payment_data": true
+  },
+  {
+    "booking_id": "DEMO-BOOKING-3002",
+    "customer_id": "CUST-001",
+    "property_id": "DEMO-HOTEL-002",
+    "booking_status": "confirmed",
+    "room_type": "退款演示部分退款房型",
+    "check_in": "2026-12-20T15:00:00+08:00",
+    "check_out": "2026-12-22T12:00:00+08:00",
+    "guest_count": 2,
+    "breakfast_entitlement": false,
+    "parking_entitlement": "演示数据",
+    "source_channel": "demo_direct",
+    "created_at": "2026-12-13T08:00:00+08:00",
+    "cancellation_policy_id": "POLICY-REFUND-001-V1",
+    "paid_amount_cents": 200000,
+    "currency": "CNY",
+    "already_refunded_amount_cents": 0,
+    "cancellation_policy_snapshot": {
+      "policy_id": "POLICY-REFUND-001-V1",
+      "version": 1,
+      "timezone": "Asia/Shanghai",
+      "effective_from": "2026-01-01T00:00:00+08:00",
+      "effective_to": null,
+      "windows": [
+        {
+          "min_hours_before_checkin_exclusive": 168,
+          "max_hours_before_checkin_inclusive": null,
+          "fee_type": "none",
+          "fee_rate": 0,
+          "label": "距入住时间超过168小时：免费取消"
+        },
+        {
+          "min_hours_before_checkin_exclusive": 72,
+          "max_hours_before_checkin_inclusive": 168,
+          "fee_type": "percentage",
+          "fee_rate": 0.3,
+          "label": "距入住时间超过72小时且不超过168小时：收取订单金额30%"
+        },
+        {
+          "min_hours_before_checkin_exclusive": null,
+          "max_hours_before_checkin_inclusive": 72,
+          "fee_type": "non_refundable",
+          "fee_rate": null,
+          "label": "距入住时间不超过72小时：不可取消"
+        }
+      ]
+    },
+    "synthetic_payment_data": true
+  },
+  {
+    "booking_id": "DEMO-BOOKING-3003",
+    "customer_id": "CUST-001",
+    "property_id": "DEMO-HOMESTAY-001",
+    "booking_status": "confirmed",
+    "room_type": "退款演示不可退款房型",
+    "check_in": "2026-12-15T15:00:00+08:00",
+    "check_out": "2026-12-17T12:00:00+08:00",
+    "guest_count": 1,
+    "breakfast_entitlement": false,
+    "parking_entitlement": "演示数据",
+    "source_channel": "demo_direct",
+    "created_at": "2026-12-13T08:00:00+08:00",
+    "cancellation_policy_id": "POLICY-REFUND-002-V1",
+    "paid_amount_cents": 99000,
+    "currency": "CNY",
+    "already_refunded_amount_cents": 0,
+    "cancellation_policy_snapshot": {
+      "policy_id": "POLICY-REFUND-002-V1",
+      "version": 1,
+      "timezone": "Asia/Shanghai",
+      "effective_from": "2026-01-01T00:00:00+08:00",
+      "effective_to": null,
+      "windows": [
+        {
+          "min_hours_before_checkin_exclusive": 72,
+          "max_hours_before_checkin_inclusive": null,
+          "fee_type": "none",
+          "fee_rate": 0,
+          "label": "距入住时间超过72小时：免费取消"
+        },
+        {
+          "min_hours_before_checkin_exclusive": null,
+          "max_hours_before_checkin_inclusive": 72,
+          "fee_type": "non_refundable",
+          "fee_rate": null,
+          "label": "距入住时间不超过72小时：不可取消"
+        }
+      ]
+    },
+    "synthetic_payment_data": true
+  }
 ]
