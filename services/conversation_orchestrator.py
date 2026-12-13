@@ -16,10 +16,11 @@ BOOKING_ID_RE = re.compile(r"\bDEMO-BOOKING-\d{4,}\b", re.IGNORECASE)
 ORDINALS = {"一": 1, "二": 2, "三": 3, "1": 1, "2": 2, "3": 3}
 
 class ConversationOrchestrator:
-    def __init__(self, booking_service=None, ticket_service=None, service_workflow=None):
+    def __init__(self, booking_service=None, ticket_service=None, service_workflow=None, refund_workflow=None):
         self.booking_service = booking_service or BookingService()
         self.ticket_service = ticket_service or TicketService(':memory:')
         self.service_workflow = service_workflow
+        self.refund_workflow = refund_workflow
 
     def handle_booking_query(self, message, principal=None, history=None, context=None):
         history = history or []
@@ -259,8 +260,8 @@ class ConversationOrchestrator:
                                 "transaction_aborted", data={"operation": completed})
         if sub == "confirm_transaction" and current.get("operation_type") == "cancel_or_refund" and current.get("stage") == "awaiting_confirmation":
             booking_id = current.get("booking_id")
-            detail = self.booking_service.get_my_booking(principal, booking_id)
-            if detail.get("status") not in ("ok", "data_incomplete"):
+            detail = self.booking_service.get_my_refund_booking(principal, booking_id)
+            if detail.get("status") != "ok":
                 return self._simple(route, "ticket_creation_blocked",
                     "暂时无法重新核验这笔订单，因此没有创建退款工单。请稍后重试或联系工作人员。",
                     "ticket_creation_blocked", needs_human=True, data={"booking_id": booking_id})
