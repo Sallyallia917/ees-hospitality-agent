@@ -1,0 +1,90 @@
+"""Refund application workflow: Ticket + RefundCase + first conditional Task."""
+from __future__ import annotations
+from services.refund_policy_evaluator import evaluate_refund
+
+
+class RefundWorkflow:
+    def __init__(self, ticket_service, task_service, refund_case_service):
+        self.ticket_service = ticket_service
+        self.task_service = task_service
+        self.refund_case_service = refund_case_service
+
+    def submit_refund_request(self, guest_id, booking, policy, requested_at,
+                              description, idempotency_key, operation_id=None):
+        booking = dict(booking or {})
+        policy = dict(policy or {})
+        order_snapshot = booking.get("cancellation_policy_snapshot")
+        decision = evaluate_refund(
+            booking=booking,
+            policy=policy,
+            requested_at=requested_at,
+            order_policy_snapshot=order_snapshot,
+        )
+        ticket_result = self.ticket_service.create_ticket(
+            guest_id=guest_id,
+            booking_id=booking.get("booking_id"),
+            category="TRANSACTION_ORDER",
+            priority="HIGH",
+            description=description,
+            idempotency_key=idempotency_key,
+            operation_id=operation_id,
+            metadata={
+                "source": "ai_conversation",
+                "intent": "cancel_or_refund",
+                "issue_type": "CANCELLATION_REFUND",
+                "user_confirmed": True,
+                "booking_snapshot": booking,
+                "cancellation_policy_snapshot": policy,
+                "order_time_policy_snapshot": order_snapshot,
+                "refund_decision": decision,
+                "requires_human_review": decision["decision"] == "MANUAL_REVIEW",
+                "execution_boundary": "no_payment_execution",
+            },
+        )
+        if not ticket_result.get("ok"):
+            return {"ok": False, "error": "ticket_creation_failed",
+                    "details": ticket_result.get("error")}
+        ticket = ticket_result["ticket"]
+        case_result = self.refund_case_service.create_case(
+            ticket_id=ticket["ticket_id"],
+            booking_id=booking.get("booking_id") or "",
+            guest_id=guest_id,
+            decision=decision,
+            booking_snapshot=booking,
+            policy_snapshot=order_snapshot or {},
+        )
+        if not case_result.get("ok"):
+            return {"ok": False, "error": "refund_case_creation_failed",
+                    "ticket": ticket}
+        case = case_result["case"]
+        existing = self.task_service.list_tasks(ticket_id=ticket["ticket_id"])
+        if existing:
+            return {"ok": True, "ticket": ticket, "refund_case": case,
+                    "tasks": existing, "ticket_created": ticket_result.get("created", False),
+                    "task_created": False, "decision": decision}
+        manual_review = decision["decision"] == "MANUAL_REVIEW"
+        task = self.task_service.create_task(
+            ticket_id=ticket["ticket_id"],
+            task_type="REFUND_POLICY_REVIEW" if manual_review else "REFUND_VERIFICATION",
+            department="FRONT_DESK" if manual_review else "FINANCE",
+            title="核验订单创建时退款政策" if manual_review else "核验退款资格与金额",
+            description=(
+                "订单缺少可验证的下单时政策快照。请核对订单创建时适用条款并记录依据；"
+                "不得直接采用当前政策推断历史规则。"
+                if manual_review else
+                "请核对订单支付金额、历史退款、政策版本与退款试算结果。"
+            ),
+            priority="HIGH",
+            idempotency_key=f"refund:{ticket['ticket_id']}:initial",
+            actor_id="refund-workflow",
+            actor_role="SYSTEM",
+        )
+        if not task.get("ok"):
+            return {"ok": False, "error": "refund_task_creation_failed",
+                    "ticket": ticket, "refund_case": case,
+                    "details": task.get("error")}
+        return {
+            "ok": True, "ticket": ticket, "refund_case": case,
+            "tasks": [task["task"]], "ticket_created": ticket_result.get("created", False),
+            "task_created": task.get("created", False), "decision": decision,
+        }
