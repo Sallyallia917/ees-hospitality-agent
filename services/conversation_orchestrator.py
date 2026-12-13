@@ -26,6 +26,22 @@ class ConversationOrchestrator:
         history = history or []
         context = context if isinstance(context, dict) else {}
         route = route_question(message, context, history)
+        pending_selection = context.get("pending_action")
+        if (
+            pending_selection in {
+                "select_transaction", "select_policy", "select_booking",
+                "select_issue", "select_service_ticket",
+            }
+            and route.get("intent") != "safety_incident"
+        ):
+            # Dialogue state is authoritative while the assistant is waiting for
+            # a specific booking choice; do not let a fresh classifier result
+            # divert the user's short selection into generic RAG.
+            route = dict(route)
+            route["intent"] = "booking_selection"
+            route["sub_intent"] = pending_selection
+            route["action"] = "booking_selection"
+            route["reason"] = "当前对话正在等待住客选择已验证的候选订单。"
         if context.get("pending_action") == "clarify_facility_context" and route.get("intent") == "public_knowledge_inquiry":
             context["pending_action"] = None
             context["pending_facility_issue"] = None
