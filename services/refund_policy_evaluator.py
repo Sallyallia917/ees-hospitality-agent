@@ -57,9 +57,13 @@ def evaluate_refund(booking, policy, requested_at, order_policy_snapshot=None):
     try:
         check_in = _parse_datetime(booking["check_in"])
         requested = _parse_datetime(requested_at)
-        timezone_name = order_policy_snapshot.get("timezone") or policy.get("timezone")
+        timezone_name = order_policy_snapshot.get("timezone")
         if not timezone_name:
-            raise ValueError("policy_timezone_required")
+            raise ValueError("order_time_policy_timezone_required")
+        if not order_policy_snapshot.get("policy_id") or order_policy_snapshot.get("version") is None:
+            raise ValueError("order_time_policy_identity_required")
+        if policy and order_policy_snapshot.get("policy_id") != policy.get("policy_id"):
+            raise ValueError("current_policy_does_not_match_order_snapshot")
         zone = ZoneInfo(timezone_name)
         check_in = check_in.astimezone(zone)
         requested = requested.astimezone(zone)
