@@ -138,3 +138,49 @@ class RefundCaseService:
                 (refund_case_id,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def update_status(self, refund_case_id, new_status, actor_id, note=""):
+        """Update the current case projection and append an immutable event."""
+        allowed = {
+            "POLICY_REVIEW_REQUIRED": {
+                "PENDING_VERIFICATION", "MANUAL_REVIEW", "REJECTED"
+            },
+            "PENDING_VERIFICATION": {
+                "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION",
+                "MANUAL_REVIEW", "REJECTED"
+            },
+            "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION": {
+                "MANUAL_REVIEW", "REJECTED", "APPROVED_FOR_MANUAL_REFUND"
+            },
+            "APPROVED_FOR_MANUAL_REFUND": {"REFUND_RECORDED"},
+            "MANUAL_REVIEW": {"PENDING_VERIFICATION", "REJECTED"},
+            "REJECTED": set(),
+            "REFUND_RECORDED": set(),
+        }
+        now = self._now()
+        with self._connection(write=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM refund_cases WHERE refund_case_id=?",
+                (str(refund_case_id),),
+            ).fetchone()
+            if row is None:
+                return {"ok": False, "error": "refund_case_not_found"}
+            current = row["refund_status"]
+            if new_status == current:
+                return {"ok": True, "changed": False, "case": self._row(row)}
+            if new_status not in allowed.get(current, set()):
+                return {"ok": False, "error": "invalid_refund_case_transition",
+                        "current_status": current}
+            conn.execute(
+                "UPDATE refund_cases SET refund_status=?, updated_at=? WHERE refund_case_id=?",
+                (new_status, now, str(refund_case_id)),
+            )
+            self._append_event(conn, str(refund_case_id), "REFUND_CASE_STATUS_CHANGED",
+                               actor_id, {"from_status": current, "to_status": new_status,
+                                          "note": str(note or "")}, now)
+            updated = conn.execute(
+                "SELECT * FROM refund_cases WHERE refund_case_id=?",
+                (str(refund_case_id),),
+            ).fetchone()
+            return {"ok": True, "changed": True, "case": self._row(updated)}
+
