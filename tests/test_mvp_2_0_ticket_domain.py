@@ -46,7 +46,7 @@ def test_same_booking_different_issue_types_can_run_in_parallel(tmp_path):
 
 
 @pytest.mark.parametrize("terminal_status", ["RESOLVED", "CANCELLED", "CLOSED"])
-def test_terminal_ticket_releases_business_deduplication(tmp_path, terminal_status):
+def test_terminal_ticket_keeps_permanent_business_deduplication(tmp_path, terminal_status):
     service = TicketService(tmp_path / "tickets.sqlite3")
     first = service.create_ticket(
         "guest-1", "空调维修", "MAINTENANCE", booking_id="B-1"
@@ -63,11 +63,13 @@ def test_terminal_ticket_releases_business_deduplication(tmp_path, terminal_stat
     else:
         service.update_ticket(ticket_id, terminal_status, "staff")
     second = service.create_ticket(
-        "guest-1", "再次申请空调维修", "MAINTENANCE", booking_id="B-1",
+        "guest-1", "再次查询同一空调维修记录", "MAINTENANCE", booking_id="B-1",
         idempotency_key="new-request",
     )
-    assert second["created"] is True
-    assert second["ticket"]["ticket_id"] != ticket_id
+    assert second["ok"] is True
+    assert second["created"] is False
+    assert second["ticket"]["ticket_id"] == ticket_id
+    assert second["ticket"]["status"] == terminal_status
 
 
 @pytest.mark.parametrize("terminal_status", ["RESOLVED", "CANCELLED", "CLOSED"])
@@ -150,7 +152,7 @@ def test_migration_backfills_issue_type_without_losing_legacy_data(tmp_path):
     assert service_again.get_ticket("TKT-LEGACY", guest_id="guest-1")["ok"]
 
 
-def test_migration_fails_safely_on_legacy_active_duplicates(tmp_path):
+def test_service_boots_with_legacy_duplicates_until_explicit_reconciliation(tmp_path):
     path = tmp_path / "duplicate-legacy.sqlite3"
     conn = sqlite3.connect(path)
     conn.execute("""
@@ -173,8 +175,25 @@ def test_migration_fails_safely_on_legacy_active_duplicates(tmp_path):
     conn.commit()
     conn.close()
 
-    with pytest.raises(RuntimeError, match="legacy duplicates"):
-        TicketService(path)
+    service = TicketService(path)
+    assert service.get_ticket("TKT-1", guest_id="guest-1")["ok"] is True
+    assert service.get_ticket("TKT-2", guest_id="guest-1")["ok"] is True
+
+    # The service remains available while the explicit, backup-first migration
+    # is pending; it does not install an invalid uniqueness index over legacy rows.
+    with sqlite3.connect(path) as check:
+        indexes = {
+            row[1] for row in check.execute("PRAGMA index_list(tickets)").fetchall()
+        }
+    assert "uq_canonical_ticket_booking_issue" not in indexes
+
+    retry = service.create_ticket(
+        "guest-1", "再次查询空调维修", "MAINTENANCE",
+        booking_id="B-DUP", idempotency_key="new-progress-enquiry",
+    )
+    assert retry["ok"] is True
+    assert retry["created"] is False
+    assert retry["ticket"]["ticket_id"] == "TKT-1"
 
 
 def test_concurrent_same_booking_issue_creates_only_one_active_ticket(tmp_path):

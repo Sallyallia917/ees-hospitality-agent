@@ -44,7 +44,7 @@ def test_illegal_transition_is_rejected(tickets):
     result = tickets.update_ticket(created["ticket"]["ticket_id"], "CLOSED", "staff-1")
     assert result["error"] == "invalid_transition"
 
-def test_resolved_ticket_is_terminal_and_new_request_can_be_created(tickets):
+def test_resolved_ticket_is_terminal_and_same_issue_request_reuses_it(tickets):
     created = tickets.create_ticket(
         "guest-a", "空调维修", "MAINTENANCE", booking_id="BOOKING-1"
     )
@@ -57,11 +57,12 @@ def test_resolved_ticket_is_terminal_and_new_request_can_be_created(tickets):
     assert reopened["error"] == "invalid_transition"
 
     followup = tickets.create_ticket(
-        "guest-a", "再次申请空调维修", "MAINTENANCE",
+        "guest-a", "再次询问同一空调维修进度", "MAINTENANCE",
         booking_id="BOOKING-1", idempotency_key="follow-up-request",
     )
-    assert followup["ok"] and followup["created"]
-    assert followup["ticket"]["ticket_id"] != ticket_id
+    assert followup["ok"] and not followup["created"]
+    assert followup["ticket"]["ticket_id"] == ticket_id
+    assert followup["ticket"]["status"] == "RESOLVED"
 
 def test_dialogue_act_history_correction_supplement_and_status():
     assert classify_dialogue_act("你不记得我取消过一次了吗")["act"] == "history_reference"
