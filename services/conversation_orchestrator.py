@@ -267,39 +267,39 @@ class ConversationOrchestrator:
             booking = detail.get("booking") or {}
             policy = detail.get("cancellation_policy") or {}
             operation_id = current.get("operation_id") or str(uuid.uuid4())
-            ticket_result = self.ticket_service.create_ticket(
+            if self.refund_workflow is None:
+                return self._simple(route, "ticket_creation_blocked",
+                    "退款工作流暂不可用，系统没有创建工单或执行退款。请联系工作人员。",
+                    "refund_workflow_unavailable", needs_human=True,
+                    data={"booking_id": booking_id})
+            from datetime import datetime, timezone
+            refund_result = self.refund_workflow.submit_refund_request(
                 guest_id=principal.customer_id,
-                booking_id=booking_id,
-                category="REFUND_REQUEST",
-                priority="HIGH",
+                booking=booking,
+                policy=policy,
+                requested_at=datetime.now(timezone.utc).isoformat(),
                 description=f"住客已在 AI 对话中确认申请取消/退款。原始诉求：{current.get('request_text') or message}",
                 idempotency_key=f"{principal.customer_id}:{operation_id}:refund",
                 operation_id=operation_id,
-                metadata={
-                    "source": "ai_conversation",
-                    "intent": "cancel_or_refund",
-                    "user_confirmed": True,
-                    "booking_snapshot": booking,
-                    "cancellation_policy_snapshot": policy,
-                    "conversation_history": history[-8:],
-                    "operation_id": operation_id,
-                    "requires_human_review": True,
-                    "execution_boundary": "ticket_only_no_refund_execution",
-                },
             )
-            if not ticket_result.get("ok"):
+            if not refund_result.get("ok"):
                 return self._simple(route, "ticket_creation_failed",
-                    "已收到您的确认，但服务工单暂时创建失败；系统没有执行退款。请稍后重试，或联系工作人员。",
-                    "ticket_creation_failed", needs_human=True,
-                    data={"booking_id": booking_id, "error": ticket_result.get("error")})
+                    "已收到您的确认，但退款申请工作流暂时无法完成；系统没有执行退款。请联系工作人员核验。",
+                    "refund_workflow_failed", needs_human=True,
+                    data={"booking_id": booking_id, "error": refund_result.get("error"),
+                          "details": refund_result.get("details")})
+            ticket = refund_result["ticket"]
+            refund_case = refund_result["refund_case"]
+            refund_decision = refund_result["decision"]
             completed = complete_operation(
                 context, "ticket_created", user_confirmed=True,
-                ticket_id=ticket_result["ticket"]["ticket_id"]
+                ticket_id=ticket["ticket_id"]
             )
             return self._simple(route, "ticket_created",
-                f"已为订单 {booking_id} 自动创建退款申请工单，工单编号 {ticket_result['ticket']['ticket_id']}。工作人员将核验订单渠道、取消政策及退款资格；当前仅提交申请，尚未执行取消或退款。",
+                f"已为订单 {booking_id} 创建退款申请工单，编号 {ticket['ticket_id']}。系统初步判断：{refund_decision.get('decision')}。{refund_decision.get('reason')} 已生成后台核验任务，当前仅提交申请，尚未执行取消或退款。",
                 "automatic_ticket_created", needs_human=True,
-                data={"booking_id": booking_id, "ticket": ticket_result["ticket"],
+                data={"booking_id": booking_id, "ticket": ticket, "refund_case": refund_case,
+                      "decision": refund_decision, "tasks": refund_result.get("tasks", []),
                       "operation": completed})
         # New transaction requests must not inherit a previous operation's booking.
         result = self.booking_service.search_my_bookings(principal, limit=3)
