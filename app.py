@@ -681,12 +681,14 @@ with tab_tickets:
                     )
                     refund_evidence_text = ""
                     if selected_task.get("task_type") == "REFUND_POLICY_REVIEW":
+                        st.info("完成政策复核任务必须提供：订单创建时政策编号、版本、历史档案/订单来源凭证、核验结论。不能用当前政策代替历史快照；暂时找不到凭证时，请将任务标记为“处理受阻”，不要伪造证据完成。")
                         refund_evidence_text = st.text_area(
                             "政策核验结构化证据（JSON）",
                             value='{"policy_id":"","policy_version":"","source_reference":"","conclusion":""}',
                             key=f"refund_policy_evidence_{selected_task_id}",
                         )
                     elif selected_task.get("task_type") == "REFUND_VERIFICATION":
+                        st.info("完成财务核验任务必须提供：订单实付、历史已退款、核验后可退金额、币种、支付/退款核验凭证和结论。若处于人工复核，必须填写人工调整原因；缺少凭证时不要直接完成任务。")
                         refund_booking = (refund_case or {}).get("booking_snapshot") or {}
                         refund_decision = (refund_case or {}).get("decision") or {}
                         refund_evidence_default = {
