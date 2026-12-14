@@ -71,16 +71,36 @@ class RefundWorkflow:
                     "tasks": existing, "ticket_created": ticket_result.get("created", False),
                     "task_created": False, "decision": decision}
         manual_review = decision["decision"] == "MANUAL_REVIEW"
+        paid = booking.get("paid_amount_cents")
+        already_refunded = booking.get("already_refunded_amount_cents")
+        currency = booking.get("currency") or decision.get("currency") or "CNY"
+
+        def money(cents):
+            return "待核验" if cents is None else f"{int(cents) / 100:.2f} {currency}"
+
+        policy_windows = order_snapshot.get("windows") or []
+        policy_lines = [f"- {item.get('label') or '未命名规则'}" for item in policy_windows]
+        decision_lines = [
+            f"系统初判：{decision.get('decision')}",
+            f"判断原因：{decision.get('reason') or '未提供'}",
+            f"订单实付：{money(paid)}",
+            f"历史已退：{money(already_refunded)}",
+            f"预计违约金：{money(decision.get('penalty_amount_cents'))}",
+            f"预计可退：{money(decision.get('refundable_amount_cents'))}",
+            f"政策依据：{decision.get('policy_id') or '缺失'} / {decision.get('policy_version') or '缺失'}",
+            f"政策来源：{decision.get('policy_source') or '未知'}",
+            "订单取消规则：",
+            *(policy_lines or ["- 未取得订单创建时政策规则"]),
+        ]
         task = self.task_service.create_task(
             ticket_id=ticket["ticket_id"],
             task_type="REFUND_POLICY_REVIEW" if manual_review else "REFUND_VERIFICATION",
             department="FRONT_DESK" if manual_review else "FINANCE",
             title="核验订单创建时退款政策" if manual_review else "核验退款资格与金额",
             description=(
-                "订单缺少可验证的下单时政策快照。请核对订单创建时适用条款并记录依据；"
-                "不得直接采用当前政策推断历史规则。"
-                if manual_review else
-                "请核对订单支付金额、历史退款、政策版本与退款试算结果。"
+                "\\n".join(decision_lines)
+                + "\\n\\n员工操作要求：核对订单创建时政策快照及支付/退款凭证；"
+                "填写结构化证据后才能完成任务。若信息缺失或冲突，转人工复核，不得自行推断。"
             ),
             priority="HIGH",
             idempotency_key=f"refund:{ticket['ticket_id']}:initial",
