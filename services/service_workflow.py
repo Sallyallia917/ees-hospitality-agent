@@ -189,7 +189,14 @@ class ServiceWorkflow:
                     if updated_task.get("task_type") == "REFUND_POLICY_REVIEW"
                     else "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION"
                 )
-                evidence = result.get("task", {}).get("result_evidence") or {}
+                task_events = self.task_service.list_events(task_id)
+                completed_event = next(
+                    (event for event in reversed(task_events)
+                     if event.get("to_status") == "COMPLETED"),
+                    {},
+                )
+                event_payload = completed_event.get("payload") or {}
+                evidence = event_payload.get("result_evidence") or {}
                 decision_patch = {
                     "staff_verification": {
                         **(evidence if isinstance(evidence, dict) else {}),
@@ -278,6 +285,28 @@ class ServiceWorkflow:
         else:
             progress_label = "服务请求已提交，等待工作人员接单"
 
+        refund_summary = None
+        if self.refund_case_service is not None:
+            refund_case = self.refund_case_service.get_by_ticket(ticket_id)
+            if refund_case:
+                decision = refund_case.get("decision") or {}
+                verification = decision.get("staff_verification") or {}
+                refund_summary = {
+                    "refund_status": refund_case.get("refund_status"),
+                    "decision": decision.get("decision"),
+                    "reason": decision.get("reason"),
+                    "reason_code": decision.get("reason_code"),
+                    "paid_amount_cents": decision.get("staff_verification", {}).get("paid_amount_cents"),
+                    "already_refunded_amount_cents": decision.get("staff_verification", {}).get("already_refunded_amount_cents"),
+                    "refundable_amount_cents": verification.get("refundable_amount_cents", decision.get("refundable_amount_cents")),
+                    "penalty_amount_cents": decision.get("penalty_amount_cents"),
+                    "currency": verification.get("currency", decision.get("currency") or "CNY"),
+                    "policy_id": decision.get("policy_id"),
+                    "policy_version": decision.get("policy_version"),
+                    "verification_conclusion": verification.get("conclusion"),
+                    "verification_summary": verification.get("result_summary"),
+                }
+
         # Do not expose raw Ticket metadata/history or staff assignment data
         # through the guest progress contract.
         safe_ticket = {
@@ -290,6 +319,7 @@ class ServiceWorkflow:
             "ticket": safe_ticket,
             "progress_label": progress_label,
             "tasks": safe_tasks,
+            "refund_summary": refund_summary,
         }
 
     def submit_service_request(self, ticket_payload, actor_id="ees-service-workflow",
