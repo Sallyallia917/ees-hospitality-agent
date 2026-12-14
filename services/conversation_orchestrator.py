@@ -485,6 +485,32 @@ class ConversationOrchestrator:
                 f"{item['ticket_id']}｜订单 {item.get('booking_id') or '未关联订单'}｜"
                 f"{item.get('issue_type') or item.get('category')}｜{status}"
             )
+        for item in rows:
+            if item.get("issue_type") != "CANCELLATION_REFUND":
+                continue
+            case_service = getattr(self.refund_workflow, "refund_case_service", None)
+            refund_case = case_service.get_by_ticket(item["ticket_id"]) if case_service else None
+            if not refund_case:
+                lines.append(f"{item['ticket_id']}｜退款资格与金额尚未生成可核验记录，请由工作人员核查。")
+                continue
+            decision = refund_case.get("decision") or {}
+            verification = decision.get("staff_verification") or {}
+            currency = verification.get("currency") or decision.get("currency") or "CNY"
+            def amount(cents):
+                return "待核验" if cents is None else f"{int(cents) / 100:.2f} {currency}"
+            lines.append(
+                f"{item['ticket_id']}｜退款状态：{refund_case.get('refund_status')}；"
+                f"系统初判：{decision.get('decision') or '待核验'}；"
+                f"预计可退：{amount(verification.get('refundable_amount_cents', decision.get('refundable_amount_cents')))}；"
+                f"预计违约金：{amount(decision.get('penalty_amount_cents'))}。"
+            )
+            if verification.get("conclusion") or verification.get("result_summary"):
+                lines.append(
+                    "工作人员核验结果：" +
+                    str(verification.get("conclusion") or verification.get("result_summary"))
+                )
+            if refund_case.get("refund_status") != "REFUND_RECORDED":
+                lines.append("说明：当前记录不代表退款已到账，实际退款仍需人工确认并登记。")
         lines.append("以上为当前演示工单记录；系统不会据此推断现场人员已完成服务。")
         return self._simple(
             route, "active_tickets_found", "\\n".join(lines),
