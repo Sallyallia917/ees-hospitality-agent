@@ -16,7 +16,7 @@ from services.rag_service import answer_question, generate_with_optional_llm
 from services.intent_router import route_question
 from services.context_manager import default_context, clear_dialogue_state
 from services.conversation_orchestrator import ConversationOrchestrator
-from services.ticket_service import TicketService, STATUSES
+from services.ticket_service import TicketService, STATUSES, TRANSITIONS
 from services.task_service import TaskService, TASK_TRANSITIONS
 from services.service_workflow import ServiceWorkflow
 from services.refund_case_service import RefundCaseService
@@ -332,6 +332,32 @@ with tab_tickets:
                     )
                     if progress.get("ok"):
                         st.info(progress["progress_label"])
+                        refund_summary = progress.get("refund_summary")
+                        if refund_summary:
+                            st.markdown("**退款核验信息**")
+                            refund_labels = {
+                                "POLICY_REVIEW_REQUIRED": "待核验订单创建时政策",
+                                "PENDING_VERIFICATION": "待核验退款资格与金额",
+                                "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION": "核验完成，待人工最终确认",
+                                "APPROVED_FOR_MANUAL_REFUND": "已批准，待人工登记退款",
+                                "REFUND_RECORDED": "已登记退款",
+                                "MANUAL_REVIEW": "转人工复核",
+                                "REJECTED": "退款申请未通过",
+                            }
+                            st.info("退款状态：" + refund_labels.get(refund_summary.get("refund_status"), refund_summary.get("refund_status") or "待处理"))
+                            decision = refund_summary.get("decision") or "待核验"
+                            st.write("系统初判：" + decision + "；" + str(refund_summary.get("reason") or "暂无判断说明"))
+                            currency = refund_summary.get("currency") or "CNY"
+                            def display_money(cents):
+                                return "待核验" if cents is None else f'{int(cents) / 100:.2f} {currency}'
+                            c_paid, c_penalty, c_refund = st.columns(3)
+                            c_paid.metric("订单实付", display_money(refund_summary.get("paid_amount_cents")))
+                            c_penalty.metric("预计违约金", display_money(refund_summary.get("penalty_amount_cents")))
+                            c_refund.metric("预计可退", display_money(refund_summary.get("refundable_amount_cents")))
+                            if refund_summary.get("verification_conclusion") or refund_summary.get("verification_summary"):
+                                st.success("员工核验结果：" + str(refund_summary.get("verification_conclusion") or refund_summary.get("verification_summary")))
+                            if refund_summary.get("refund_status") != "REFUND_RECORDED":
+                                st.caption("注意：核验完成不等于退款已到账；需人工最终确认并登记。")
                         for task in progress["tasks"]:
                             st.markdown(f'**{task["title"]}** · {task["status_label"]}')
                             if task.get("result_summary"):
@@ -401,7 +427,34 @@ with tab_tickets:
                 )
                 if parent_result.get("ok"):
                     st.caption("住客请求：" + parent_result["ticket"]["description"])
-                st.caption("任务当前状态：" + selected_task["status"])
+                task_status_labels = {
+                    "OPEN": "待接单", "ACCEPTED": "已接单", "IN_PROGRESS": "处理中",
+                    "BLOCKED": "处理受阻", "PENDING_REVIEW": "待复核",
+                    "COMPLETED": "已完成", "CANCELLED": "已取消",
+                }
+                st.caption("任务当前状态：" + task_status_labels.get(selected_task["status"], selected_task["status"]))
+                refund_case = st.session_state.ees_refund_case_service.get_by_ticket(selected_task["ticket_id"])
+                if refund_case:
+                    decision = refund_case.get("decision") or {}
+                    policy_snapshot = refund_case.get("policy_snapshot") or {}
+                    verification = decision.get("staff_verification") or {}
+                    st.markdown("##### 退款订单与政策依据")
+                    currency = verification.get("currency") or decision.get("currency") or "CNY"
+                    def staff_money(cents):
+                        return "待核验" if cents is None else f"{int(cents) / 100:.2f} {currency}"
+                    c_paid, c_refunded, c_penalty, c_refundable = st.columns(4)
+                    c_paid.metric("订单实付", staff_money((refund_case.get("booking_snapshot") or {}).get("paid_amount_cents")))
+                    c_refunded.metric("历史已退", staff_money((refund_case.get("booking_snapshot") or {}).get("already_refunded_amount_cents")))
+                    c_penalty.metric("系统预计违约金", staff_money(decision.get("penalty_amount_cents")))
+                    c_refundable.metric("系统预计可退", staff_money(decision.get("refundable_amount_cents")))
+                    st.write("系统初判：" + str(decision.get("decision") or "待核验"))
+                    st.write("判断依据：" + str(decision.get("reason") or "暂无"))
+                    st.caption("政策版本：" + str(policy_snapshot.get("policy_id") or "缺失") + " / " + str(policy_snapshot.get("version") or "缺失") + "；时区：" + str(policy_snapshot.get("timezone") or "缺失"))
+                    for window in policy_snapshot.get("windows") or []:
+                        st.write("• " + str(window.get("label") or "规则说明缺失"))
+                    if verification:
+                        st.success("最近员工核验结论：" + str(verification.get("conclusion") or verification.get("result_summary") or "已提交结构化证据"))
+                    st.caption("上述金额为订单快照及核验记录；本演示系统不连接支付渠道，不执行真实退款。")
                 if selected_task.get("assignee_id"):
                     st.caption("当前接手人：" + selected_task["assignee_id"])
                 if selected_task.get("result_summary"):
@@ -409,9 +462,15 @@ with tab_tickets:
 
                 allowed_next = sorted(TASK_TRANSITIONS.get(selected_task["status"], set()))
                 if allowed_next:
+                    task_status_options = {
+                        "ACCEPTED": "接单", "IN_PROGRESS": "开始处理",
+                        "BLOCKED": "处理受阻", "PENDING_REVIEW": "提交复核",
+                        "COMPLETED": "完成任务", "CANCELLED": "取消任务",
+                    }
                     next_task_status = st.selectbox(
-                        "更新任务状态",
+                        "任务下一步状态",
                         allowed_next,
+                        format_func=lambda value: f"{value} · {task_status_options.get(value, value)}",
                         key=f"staff_task_status_{selected_task_id}",
                     )
                     task_actor_id = st.text_input(
@@ -498,19 +557,36 @@ with tab_tickets:
                 selected = st.session_state.ees_ticket_service.get_ticket(selected_id, staff=True)["ticket"]
                 st.write(selected["description"])
                 st.caption("当前状态：" + selected["status"])
-                next_status = st.selectbox("更新状态", sorted(STATUSES), key="staff_ticket_status")
-                staff_note = st.text_input("处理备注", key="staff_ticket_note")
-                assignee = st.text_input("指派员工（演示标识）", key="staff_ticket_assignee")
-                if st.button("保存工单状态", key="staff_ticket_update"):
-                    updated = st.session_state.ees_ticket_service.update_ticket(
-                        selected_id, next_status, actor="demo-staff", note=staff_note,
-                        assigned_to=assignee.strip() or None
-                    )
-                    if updated["ok"]:
-                        st.success("状态已更新。")
-                        st.rerun()
+                linked_tasks = st.session_state.ees_task_service.list_tasks(ticket_id=selected_id)
+                if linked_tasks:
+                    st.info("该工单关联员工任务，工单状态由任务状态聚合同步；请在上方任务区处理，不要重复手工调整工单状态。")
+                else:
+                    allowed_ticket_next = sorted(TRANSITIONS.get(selected["status"], set()))
+                    if not allowed_ticket_next:
+                        st.caption("当前工单已处于终态，没有可执行的下一状态。")
                     else:
-                        st.error("状态更新失败：" + updated["error"])
+                        ticket_status_labels = {
+                            "ASSIGNED": "已指派", "PROCESSING": "处理中",
+                            "PENDING_USER": "等待住客补充", "ESCALATED": "升级协调",
+                            "RESOLVED": "已解决", "CANCELLED": "已取消", "CLOSED": "已关闭",
+                        }
+                        next_status = st.selectbox(
+                            "工单下一步状态", allowed_ticket_next,
+                            format_func=lambda value: f"{value} · {ticket_status_labels.get(value, value)}",
+                            key="staff_ticket_status",
+                        )
+                        staff_note = st.text_input("处理备注", key="staff_ticket_note")
+                        assignee = st.text_input("指派员工（演示标识）", key="staff_ticket_assignee")
+                        if st.button("保存工单状态", key="staff_ticket_update"):
+                            updated = st.session_state.ees_ticket_service.update_ticket(
+                                selected_id, next_status, actor="demo-staff", note=staff_note,
+                                assigned_to=assignee.strip() or None
+                            )
+                            if updated["ok"]:
+                                st.success("状态已更新。")
+                                st.rerun()
+                            else:
+                                st.error("状态更新失败：" + updated["error"])
         else:
             st.warning("请先通过演示员工 PIN 验证。员工 PIN 仅用于本地原型隔离，不构成生产级 RBAC。")
 
