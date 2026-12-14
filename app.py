@@ -480,19 +480,45 @@ with tab_tickets:
                     st.caption("上述金额为订单快照及核验记录；本演示系统不连接支付渠道，不执行真实退款。")
                     case_status = refund_case.get("refund_status")
                     if case_status == "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION":
-                        approval_note = st.text_input("人工审批备注", key=f"refund_approval_note_{selected_task_id}")
-                        if st.button("人工确认退款方案（不执行资金操作）", key=f"refund_approve_{selected_task_id}"):
-                            approval = st.session_state.ees_refund_case_service.update_status(
-                                refund_case["refund_case_id"],
-                                "APPROVED_FOR_MANUAL_REFUND",
-                                actor_id="demo-staff",
-                                note=approval_note or "员工已完成人工审批；需在支付渠道另行执行并登记。",
-                            )
-                            if approval.get("ok"):
-                                st.success("已记录人工审批。请在实际支付渠道完成退款后，再登记退款凭证。")
-                                st.rerun()
-                            else:
-                                st.error("人工审批失败：" + str(approval.get("error")))
+                        verified_refundable = verification.get(
+                            "refundable_amount_cents", decision.get("refundable_amount_cents")
+                        )
+                        if verified_refundable is not None and int(verified_refundable) <= 0:
+                            reject_note = st.text_input("不予退款处理备注", key=f"refund_reject_note_{selected_task_id}")
+                            if st.button("确认不予退款并结束申请", key=f"refund_reject_{selected_task_id}"):
+                                rejected = st.session_state.ees_refund_case_service.update_status(
+                                    refund_case["refund_case_id"],
+                                    "REJECTED",
+                                    actor_id="demo-staff",
+                                    note=reject_note or "经政策及支付核验，当前可退款金额为零。",
+                                )
+                                if rejected.get("ok"):
+                                    ticket_update = st.session_state.ees_ticket_service.update_ticket(
+                                        selected_task["ticket_id"], "RESOLVED",
+                                        actor="demo-staff",
+                                        note="退款申请经核验不符合退款条件，已向住客反馈。",
+                                    )
+                                    if ticket_update.get("ok"):
+                                        st.success("已记录不予退款结论，工单已解决。")
+                                    else:
+                                        st.warning("不予退款结论已记录，但工单状态更新失败：" + str(ticket_update.get("error")))
+                                    st.rerun()
+                                else:
+                                    st.error("不予退款登记失败：" + str(rejected.get("error")))
+                        else:
+                            approval_note = st.text_input("人工审批备注", key=f"refund_approval_note_{selected_task_id}")
+                            if st.button("人工确认退款方案（不执行资金操作）", key=f"refund_approve_{selected_task_id}"):
+                                approval = st.session_state.ees_refund_case_service.update_status(
+                                    refund_case["refund_case_id"],
+                                    "APPROVED_FOR_MANUAL_REFUND",
+                                    actor_id="demo-staff",
+                                    note=approval_note or "员工已完成人工审批；需在支付渠道另行执行并登记。",
+                                )
+                                if approval.get("ok"):
+                                    st.success("已记录人工审批。请在实际支付渠道完成退款后，再登记退款凭证。")
+                                    st.rerun()
+                                else:
+                                    st.error("人工审批失败：" + str(approval.get("error")))
                     elif case_status == "APPROVED_FOR_MANUAL_REFUND":
                         approved_amount = verification.get("refundable_amount_cents", decision.get("refundable_amount_cents"))
                         refund_amount_input = st.number_input(
