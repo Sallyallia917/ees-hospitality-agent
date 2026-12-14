@@ -7,6 +7,7 @@ from services.booking_service import BookingService
 from services.ticket_service import TicketService
 from services.intent_router import route_question
 from services.response_generator import generate_booking_answer, _policy_answer
+from services.refund_policy_evaluator import evaluate_refund
 from services.context_manager import (
     remember_intent, remember_candidates, remember_active_booking,
     begin_operation, complete_operation
@@ -196,7 +197,7 @@ class ConversationOrchestrator:
             begin_operation(context, booking_id, "cancel_or_refund")
             context["current_operation"]["request_text"] = context.get("pending_transaction_request") or message
             context["pending_transaction_request"] = None
-            return self._transaction_prompt(result, route)
+            return self._transaction_prompt(result, route, principal)
         if purpose == "select_issue":
             begin_operation(context, booking_id, "booking_issue")
             return self._issue_prompt(result, route)
@@ -336,17 +337,55 @@ class ConversationOrchestrator:
         remember_active_booking(context, rows[0]["booking_id"])
         begin_operation(context, rows[0]["booking_id"], "cancel_or_refund")
         context["current_operation"]["request_text"] = message
-        return self._transaction_prompt(detail, route)
+        return self._transaction_prompt(detail, route, principal)
 
-    def _transaction_prompt(self, detail, route):
-        b = detail.get("booking") or {}
-        policy = detail.get("cancellation_policy") or {}
+    def _transaction_prompt(self, detail, route, principal):
+        booking_id = (detail.get("booking") or {}).get("booking_id")
+        refund_detail = self.booking_service.get_my_refund_booking(principal, booking_id)
+        booking = refund_detail.get("booking") or detail.get("booking") or {}
+        policy = refund_detail.get("cancellation_policy") or {}
         windows = policy.get("windows") or []
         policy_text = "；".join(str(item.get("label") or "") for item in windows if item.get("label"))
-        policy_summary = (f"订单绑定的取消政策：{policy_text}。" if policy_text else "暂未取得完整的订单取消政策，退款资格和金额需要工作人员核验。")
-        return self._simple(route, "awaiting_confirmation",
-            f"我核对到订单：{b.get('room_type') or '房型未记录'}，入住 {str(b.get('check_in') or '日期未记录')[:10]}，订单号 {b.get('booking_id')}。{policy_summary}请确认是否为这笔订单提交退款申请工单？回复“确认退款”或“算了”。确认后系统会自动创建工单交由人工审核，但不会直接取消订单或执行退款。",
-            "confirm_transaction", clarification=True, data={"booking": b, "cancellation_policy": policy}, audit_id=detail.get("audit_id"))
+        policy_summary = (f"订单绑定的取消政策：{policy_text}。" if policy_text else "暂未取得完整的订单创建时取消政策。")
+        from datetime import datetime, timezone
+        decision = evaluate_refund(
+            booking=booking,
+            policy=policy,
+            requested_at=datetime.now(timezone.utc).isoformat(),
+            order_policy_snapshot=booking.get("cancellation_policy_snapshot"),
+        ) if refund_detail.get("status") == "ok" else {
+            "decision": "MANUAL_REVIEW",
+            "reason": "暂时无法读取订单支付或政策证据，需工作人员核验。",
+            "refundable_amount_cents": None,
+            "penalty_amount_cents": None,
+        }
+        currency = booking.get("currency") or "CNY"
+        def amount(cents):
+            return "待人工核验" if cents is None else f"{int(cents) / 100:.2f} {currency}"
+        if decision.get("decision") == "MANUAL_REVIEW":
+            estimate = "退款资格及金额：暂不能可靠计算，需工作人员核验。"
+        else:
+            estimate = (
+                f"订单实付：{amount(booking.get('paid_amount_cents'))}；"
+                f"历史已退：{amount(booking.get('already_refunded_amount_cents') or 0)}；"
+                f"预计违约金：{amount(decision.get('penalty_amount_cents'))}；"
+                f"预计可退：{amount(decision.get('refundable_amount_cents'))}。"
+            )
+        answer = (
+            f"我核对到订单：{booking.get('room_type') or '房型未记录'}，入住 "
+            f"{str(booking.get('check_in') or '日期未记录')[:10]}，订单号 {booking_id}。"
+            f"{policy_summary}{estimate}"
+            f"系统初步判断：{decision.get('decision')}。{decision.get('reason') or ''}"
+            "以上为订单创建时规则计算的预估结果，仍需员工核对订单与支付凭证；"
+            "确认后只会创建退款申请工单，不会直接取消订单或执行退款。"
+            "请确认是否提交？回复“确认退款”或“算了”。"
+        )
+        return self._simple(
+            route, "awaiting_confirmation", answer, "confirm_transaction",
+            clarification=True,
+            data={"booking": booking, "cancellation_policy": policy, "refund_decision": decision},
+            audit_id=refund_detail.get("audit_id") or detail.get("audit_id"),
+        )
 
     def _booking_issue(self, message, principal, context, route):
         current = context.get("current_operation") or {}
