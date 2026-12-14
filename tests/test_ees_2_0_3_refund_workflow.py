@@ -384,3 +384,60 @@ def test_guest_refund_progress_includes_owner_safe_latest_case_summary(tmp_path)
     assert summary["refundable_amount_cents"] is None
     assert "booking_snapshot" not in str(progress)
     assert "policy_snapshot" not in str(progress)
+
+
+def test_refund_workflow_creates_task_with_order_amount_and_cancellation_rules(tmp_path):
+    from services.refund_workflow import RefundWorkflow
+
+    db = tmp_path / "refund-task-details.sqlite3"
+    tickets = TicketService(db)
+    tasks = TaskService(db)
+    cases = RefundCaseService(db)
+    workflow = RefundWorkflow(tickets, tasks, cases)
+    booking_data = {
+        **booking("2026-12-20T15:00:00+08:00", paid=200000),
+        "booking_id": "BOOK-TASK-DETAILS",
+        "cancellation_policy_snapshot": POLICY,
+    }
+    result = workflow.submit_refund_request(
+        guest_id="guest-1",
+        booking=booking_data,
+        policy=POLICY,
+        requested_at="2026-12-15T15:00:00+08:00",
+        description="住客确认申请退款",
+        idempotency_key="refund-task-details",
+    )
+    assert result["ok"] is True
+    task = result["tasks"][0]
+    assert task["status"] == "OPEN"
+    assert "订单实付：2000.00 CNY" in task["description"]
+    assert "预计违约金：600.00 CNY" in task["description"]
+    assert "预计可退：1400.00 CNY" in task["description"]
+    assert "违约金比例 30%" in task["description"]
+
+
+def test_refund_workflow_missing_order_snapshot_creates_manual_review_task(tmp_path):
+    from services.refund_workflow import RefundWorkflow
+
+    db = tmp_path / "refund-missing-policy.sqlite3"
+    tickets = TicketService(db)
+    tasks = TaskService(db)
+    cases = RefundCaseService(db)
+    workflow = RefundWorkflow(tickets, tasks, cases)
+    booking_data = {
+        **booking("2027-01-10T15:00:00+08:00"),
+        "booking_id": "BOOK-MISSING-SNAPSHOT",
+        "cancellation_policy_snapshot": None,
+    }
+    result = workflow.submit_refund_request(
+        guest_id="guest-1",
+        booking=booking_data,
+        policy=POLICY,
+        requested_at="2026-12-20T15:00:00+08:00",
+        description="缺少下单时政策快照",
+        idempotency_key="refund-missing-policy",
+    )
+    assert result["ok"] is True
+    assert result["decision"]["decision"] == "MANUAL_REVIEW"
+    assert result["tasks"][0]["task_type"] == "REFUND_POLICY_REVIEW"
+    assert "不得直接采用当前政策推断历史规则" in result["tasks"][0]["description"]
