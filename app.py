@@ -407,8 +407,13 @@ with tab_tickets:
             if not all_tasks:
                 st.caption("暂无由服务工作流生成的员工任务。")
             else:
+                task_status_labels_for_select = {
+                    "OPEN": "待接单", "ACCEPTED": "已接单", "IN_PROGRESS": "处理中",
+                    "BLOCKED": "处理受阻", "PENDING_REVIEW": "待复核",
+                    "COMPLETED": "已完成", "CANCELLED": "已取消",
+                }
                 task_labels = {
-                    f'{task["task_id"]} · {task["title"]} · {task["department"]} · {task["status"]}': task["task_id"]
+                    f'{task["task_id"]} · {task["title"]} · {task["department"]} · {task_status_labels_for_select.get(task["status"], task["status"])}': task["task_id"]
                     for task in all_tasks
                 }
                 selected_task_label = st.selectbox(
@@ -496,9 +501,20 @@ with tab_tickets:
                             key=f"refund_policy_evidence_{selected_task_id}",
                         )
                     elif selected_task.get("task_type") == "REFUND_VERIFICATION":
+                        refund_booking = (refund_case or {}).get("booking_snapshot") or {}
+                        refund_decision = (refund_case or {}).get("decision") or {}
+                        refund_evidence_default = {
+                            "paid_amount_cents": refund_booking.get("paid_amount_cents", 0),
+                            "already_refunded_amount_cents": refund_booking.get("already_refunded_amount_cents", 0),
+                            "refundable_amount_cents": refund_decision.get("refundable_amount_cents") or 0,
+                            "currency": refund_booking.get("currency") or "CNY",
+                            "verification_reference": "",
+                            "conclusion": "",
+                            "manual_override_reason": "",
+                        }
                         refund_evidence_text = st.text_area(
                             "退款核验结构化证据（JSON）",
-                            value='{"paid_amount_cents":0,"already_refunded_amount_cents":0,"refundable_amount_cents":0,"currency":"CNY","verification_reference":"","conclusion":""}',
+                            value=json.dumps(refund_evidence_default, ensure_ascii=False, indent=2),
                             key=f"refund_verification_evidence_{selected_task_id}",
                         )
                     if st.button("保存任务状态", key=f"staff_task_update_{selected_task_id}"):
@@ -551,7 +567,15 @@ with tab_tickets:
             if not all_tickets:
                 st.caption("暂无待处理工单。")
             else:
-                ticket_labels = {f'{t["ticket_id"]} · {t["category"]} · {t["status"]}': t["ticket_id"] for t in all_tickets}
+                ticket_status_labels_for_select = {
+                    "SUBMITTED": "已提交", "ASSIGNED": "已指派", "PROCESSING": "处理中",
+                    "PENDING_USER": "等待住客补充", "ESCALATED": "升级协调",
+                    "RESOLVED": "已解决", "CANCELLED": "已取消", "CLOSED": "已关闭",
+                }
+                ticket_labels = {
+                    f'{t["ticket_id"]} · {t["category"]} · {ticket_status_labels_for_select.get(t["status"], t["status"])}': t["ticket_id"]
+                    for t in all_tickets
+                }
                 selected_label = st.selectbox("选择工单", list(ticket_labels.keys()), key="staff_ticket_select")
                 selected_id = ticket_labels[selected_label]
                 selected = st.session_state.ees_ticket_service.get_ticket(selected_id, staff=True)["ticket"]
