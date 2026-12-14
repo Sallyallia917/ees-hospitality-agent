@@ -453,6 +453,7 @@ def test_refund_workflow_missing_order_snapshot_creates_manual_review_task(tmp_p
         requested_at="2026-12-20T15:00:00+08:00",
         description="缺少下单时政策快照",
         idempotency_key="refund-missing-policy",
+        manual_review_reason="测试明确授权转人工核验",
     )
     assert result["ok"] is True
     assert result["decision"]["decision"] == "MANUAL_REVIEW"
