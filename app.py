@@ -460,6 +460,81 @@ with tab_tickets:
                     if verification:
                         st.success("最近员工核验结论：" + str(verification.get("conclusion") or verification.get("result_summary") or "已提交结构化证据"))
                     st.caption("上述金额为订单快照及核验记录；本演示系统不连接支付渠道，不执行真实退款。")
+                    case_status = refund_case.get("refund_status")
+                    if case_status == "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION":
+                        approval_note = st.text_input("人工审批备注", key=f"refund_approval_note_{selected_task_id}")
+                        if st.button("人工确认退款方案（不执行资金操作）", key=f"refund_approve_{selected_task_id}"):
+                            approval = st.session_state.ees_refund_case_service.update_status(
+                                refund_case["refund_case_id"],
+                                "APPROVED_FOR_MANUAL_REFUND",
+                                actor_id="demo-staff",
+                                note=approval_note or "员工已完成人工审批；需在支付渠道另行执行并登记。",
+                            )
+                            if approval.get("ok"):
+                                st.success("已记录人工审批。请在实际支付渠道完成退款后，再登记退款凭证。")
+                                st.rerun()
+                            else:
+                                st.error("人工审批失败：" + str(approval.get("error")))
+                    elif case_status == "APPROVED_FOR_MANUAL_REFUND":
+                        approved_amount = verification.get("refundable_amount_cents", decision.get("refundable_amount_cents"))
+                        refund_amount_input = st.number_input(
+                            "实际退款金额（分）", min_value=0,
+                            value=int(approved_amount or 0), step=1,
+                            key=f"refund_record_amount_{selected_task_id}",
+                        )
+                        refund_reference = st.text_input(
+                            "支付渠道退款凭证编号（演示）",
+                            key=f"refund_record_reference_{selected_task_id}",
+                        )
+                        if st.button("登记已完成的退款", key=f"refund_record_{selected_task_id}"):
+                            if not refund_reference.strip():
+                                st.error("请填写支付渠道退款凭证编号。")
+                            elif approved_amount is not None and int(refund_amount_input) != int(approved_amount):
+                                st.error("实际退款金额与已审批金额不一致，不能登记完成。")
+                            else:
+                                from datetime import datetime, timezone
+                                recorded = st.session_state.ees_refund_case_service.update_status(
+                                    refund_case["refund_case_id"],
+                                    "REFUND_RECORDED",
+                                    actor_id="demo-staff",
+                                    note="员工登记支付渠道已完成的退款；系统未执行资金操作。",
+                                    decision_patch={"refund_record": {
+                                        "amount_cents": int(refund_amount_input),
+                                        "currency": currency,
+                                        "reference": refund_reference.strip(),
+                                        "recorded_by": "demo-staff",
+                                        "recorded_at": datetime.now(timezone.utc).isoformat(),
+                                    }},
+                                )
+                                if recorded.get("ok"):
+                                    ticket_update = st.session_state.ees_ticket_service.update_ticket(
+                                        selected_task["ticket_id"], "RESOLVED",
+                                        actor="demo-staff",
+                                        note="退款已由员工在外部支付渠道完成并登记凭证。",
+                                    )
+                                    if ticket_update.get("ok"):
+                                        st.success("退款凭证已登记，关联工单已标记为已解决。")
+                                    else:
+                                        st.warning("退款凭证已登记，但工单未能自动标记为已解决：" + str(ticket_update.get("error")))
+                                    st.rerun()
+                                else:
+                                    st.error("退款登记失败：" + str(recorded.get("error")))
+                    elif case_status == "REFUND_RECORDED":
+                        refund_record = decision.get("refund_record") or {}
+                        st.success("已登记退款：" + staff_money(refund_record.get("amount_cents")) + "；凭证：" + str(refund_record.get("reference") or "未提供"))
+                        linked_ticket = st.session_state.ees_ticket_service.get_ticket(selected_task["ticket_id"], staff=True).get("ticket") or {}
+                        if linked_ticket.get("status") != "RESOLVED":
+                            if st.button("同步工单为已解决", key=f"refund_ticket_resolve_{selected_task_id}"):
+                                resolved = st.session_state.ees_ticket_service.update_ticket(
+                                    selected_task["ticket_id"], "RESOLVED",
+                                    actor="demo-staff",
+                                    note="退款已登记完成。",
+                                )
+                                if resolved.get("ok"):
+                                    st.success("工单已解决。")
+                                    st.rerun()
+                                else:
+                                    st.error("工单状态同步失败：" + str(resolved.get("error")))
                 if selected_task.get("assignee_id"):
                     st.caption("当前接手人：" + selected_task["assignee_id"])
                 if selected_task.get("result_summary"):
