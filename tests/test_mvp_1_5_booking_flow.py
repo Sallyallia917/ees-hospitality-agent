@@ -152,7 +152,7 @@ def test_guest_can_explicitly_handoff_non_refundable_case_for_manual_review(tmp_
     agent, tickets, tasks, cases = build_refund_enabled_orchestrator(tmp_path / "past-checkin-handoff.sqlite3")
     context = {}
     first = agent.handle_booking_query(
-        "我要取消退款 DEMO-BOOKING-2001",
+        "我要退款",
         principal=principal("CUST-002"), context=context,
     )
     assert first["status"] == "not_eligible"
