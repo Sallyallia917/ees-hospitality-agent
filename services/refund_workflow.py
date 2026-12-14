@@ -79,8 +79,31 @@ class RefundWorkflow:
             return "待核验" if cents is None else f"{int(cents) / 100:.2f} {currency}"
 
         policy_windows = order_snapshot.get("windows") or []
-        policy_lines = [f"- {item.get('label') or '未命名规则'}" for item in policy_windows]
+
+        def describe_policy_window(item):
+            parts = [item.get("label") or "未命名规则"]
+            lower = item.get("min_hours_before_checkin_exclusive")
+            upper = item.get("max_hours_before_checkin_inclusive")
+            if lower is not None and upper is not None:
+                parts.append(f"入住前 {lower} 至 {upper} 小时")
+            elif lower is not None:
+                parts.append(f"入住前超过 {lower} 小时")
+            elif upper is not None:
+                parts.append(f"入住前不超过 {upper} 小时")
+            fee_type = item.get("fee_type")
+            if fee_type == "none":
+                parts.append("不收违约金")
+            elif fee_type == "percentage":
+                parts.append(f"违约金比例 {float(item.get('fee_rate') or 0) * 100:g}%")
+            elif fee_type == "non_refundable":
+                parts.append("不可退款")
+            return "- " + "；".join(parts)
+
+        policy_lines = [describe_policy_window(item) for item in policy_windows]
         decision_lines = [
+            f"订单编号：{booking.get('booking_id') or '缺失'}",
+            f"订单状态：{booking.get('booking_status') or '缺失'}",
+            f"入住时间：{booking.get('check_in') or '缺失'}",
             f"系统初判：{decision.get('decision')}",
             f"判断原因：{decision.get('reason') or '未提供'}",
             f"订单实付：{money(paid)}",
@@ -96,11 +119,17 @@ class RefundWorkflow:
             ticket_id=ticket["ticket_id"],
             task_type="REFUND_POLICY_REVIEW" if manual_review else "REFUND_VERIFICATION",
             department="FRONT_DESK" if manual_review else "FINANCE",
-            title="核验订单创建时退款政策" if manual_review else "核验退款资格与金额",
+            title="核验退款政策与订单凭证" if manual_review else "核验退款资格与金额",
             description=(
                 "\\n".join(decision_lines)
-                + "\\n\\n员工操作要求：核对订单创建时政策快照及支付/退款凭证；"
-                "填写结构化证据后才能完成任务。若信息缺失或冲突，转人工复核，不得自行推断。"
+                + "\\n\\n员工操作要求："
+                + (
+                    "系统未能可靠计算退款资格。请核对订单创建时适用政策、订单状态及支付/退款凭证；"
+                    "不得直接采用当前政策推断历史规则。"
+                    if manual_review else
+                    "请核对订单创建时政策快照、支付凭证及历史退款记录，并确认系统试算结果。"
+                )
+                + "填写结构化证据后才能完成任务；若信息缺失或冲突，转人工复核，不得自行推断。"
             ),
             priority="HIGH",
             idempotency_key=f"refund:{ticket['ticket_id']}:initial",
