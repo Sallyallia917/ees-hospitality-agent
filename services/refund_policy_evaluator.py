@@ -22,6 +22,39 @@ def evaluate_refund(booking, policy, requested_at, order_policy_snapshot=None):
     must never be silently promoted to an order-time snapshot.
     """
     booking = booking or {}
+
+    # A booking whose check-in time has already passed is not eligible for
+    # self-service cancellation/refund in this demo policy. This temporal
+    # guard is evaluated before requiring payment/policy snapshots so a
+    # historical booking is not incorrectly routed as "missing policy".
+    try:
+        check_in_value = booking.get("check_in")
+        if check_in_value:
+            check_in = _parse_datetime(check_in_value)
+            requested = _parse_datetime(requested_at)
+            if requested >= check_in:
+                paid_value = booking.get("paid_amount_cents")
+                paid = int(paid_value) if paid_value is not None else None
+                return {
+                    "decision": "NON_REFUNDABLE",
+                    "reason_code": "CHECK_IN_TIME_PASSED",
+                    "reason": "该订单已超过预订入住时间，按当前演示业务规则不支持自助取消退款；如有特殊情况，可申请人工复核。",
+                    "refundable_amount_cents": 0,
+                    "penalty_amount_cents": paid,
+                    "currency": booking.get("currency") or "CNY",
+                    "policy_source": "BOOKING_CHECK_IN_GUARD",
+                    "manual_review_available": True,
+                }
+    except Exception as exc:
+        return {
+            "decision": "MANUAL_REVIEW",
+            "reason_code": "CHECK_IN_TIME_INVALID",
+            "reason": f"无法可靠判断订单是否已过入住时间：{exc}",
+            "refundable_amount_cents": None,
+            "penalty_amount_cents": None,
+            "policy_source": "BOOKING_DATA",
+        }
+
     if not order_policy_snapshot:
         return {
             "decision": "MANUAL_REVIEW",
