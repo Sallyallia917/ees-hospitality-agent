@@ -342,8 +342,9 @@ class ConversationOrchestrator:
     def _transaction_prompt(self, detail, route, principal):
         booking_id = (detail.get("booking") or {}).get("booking_id")
         refund_detail = self.booking_service.get_my_refund_booking(principal, booking_id)
-        booking = refund_detail.get("booking") or detail.get("booking") or {}
-        policy = refund_detail.get("cancellation_policy") or {}
+        booking = dict(detail.get("booking") or {})
+        booking.update(refund_detail.get("booking") or {})
+        policy = refund_detail.get("cancellation_policy") or detail.get("cancellation_policy") or {}
         windows = policy.get("windows") or []
         policy_text = "；".join(str(item.get("label") or "") for item in windows if item.get("label"))
         policy_summary = (f"订单绑定的取消政策：{policy_text}。" if policy_text else "暂未取得完整的订单创建时取消政策。")
