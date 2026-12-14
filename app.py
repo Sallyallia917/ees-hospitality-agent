@@ -499,6 +499,17 @@ with tab_tickets:
                     decision = refund_case.get("decision") or {}
                     policy_snapshot = refund_case.get("policy_snapshot") or {}
                     verification = decision.get("staff_verification") or {}
+                    case_status = refund_case.get("refund_status")
+                    refund_case_status_labels = {
+                        "POLICY_REVIEW_REQUIRED": "待核验订单创建时政策",
+                        "PENDING_VERIFICATION": "待核验退款资格与金额",
+                        "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION": "核验完成，待人工最终确认",
+                        "APPROVED_FOR_MANUAL_REFUND": "已审批，待外部退款完成后登记",
+                        "REFUND_RECORDED": "外部退款已登记",
+                        "MANUAL_REVIEW": "转人工复核",
+                        "REJECTED": "退款申请未通过",
+                    }
+                    st.info("退款业务状态：" + refund_case_status_labels.get(case_status, case_status or "待处理"))
                     st.markdown("##### 退款订单与政策依据")
                     currency = verification.get("currency") or decision.get("currency") or "CNY"
                     def staff_money(cents):
@@ -759,7 +770,13 @@ with tab_tickets:
                 selected_id = ticket_labels[selected_label]
                 selected = st.session_state.ees_ticket_service.get_ticket(selected_id, staff=True)["ticket"]
                 st.write(selected["description"])
-                st.caption("当前状态：" + selected["status"])
+                ticket_current_labels = {
+                    "SUBMITTED": "已提交，等待受理", "ASSIGNED": "已指派",
+                    "PROCESSING": "处理中", "PENDING_USER": "等待住客补充",
+                    "ESCALATED": "升级协调", "RESOLVED": "已解决",
+                    "CANCELLED": "已取消", "CLOSED": "已关闭",
+                }
+                st.caption("当前状态：" + ticket_current_labels.get(selected["status"], selected["status"]))
                 linked_tasks = st.session_state.ees_task_service.list_tasks(ticket_id=selected_id)
                 if linked_tasks:
                     st.info("该工单关联员工任务，工单状态由任务状态聚合同步；请在上方任务区处理，不要重复手工调整工单状态。")
