@@ -137,7 +137,7 @@ def _refund_services(tmp_path, task_type="REFUND_VERIFICATION"):
         booking_id="BOOK-REFUND-1",
         guest_id="guest-1",
         decision={"decision": "FULL_REFUND"},
-        booking_snapshot={"paid_amount_cents": 128000},
+        booking_snapshot={"paid_amount_cents": 128000, "already_refunded_amount_cents": 0, "currency": "CNY"},
         policy_snapshot=POLICY,
     )["case"]
     task = tasks.create_task(
@@ -224,6 +224,8 @@ def test_service_workflow_syncs_refund_case_after_task_completion(tmp_path):
     assert result["refund_case_sync"]["ok"] is True
     updated_case = cases.get_by_ticket(ticket_id)
     assert updated_case["refund_status"] == "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION"
+    assert updated_case["decision"]["staff_verification"]["refundable_amount_cents"] == 128000
+    assert updated_case["decision"]["staff_verification"]["penalty_amount_cents"] == 0
     assert tickets.get_ticket(ticket_id, staff=True)["ticket"]["status"] == "PROCESSING"
 
 def test_refund_policy_review_task_requires_policy_source_evidence(tmp_path):
@@ -303,3 +305,82 @@ def test_internal_refund_booking_lookup_is_owner_authorized_and_separate():
     assert denied["status"] == "not_found"
     assert denied["booking"] is None
 
+
+
+
+def test_policy_review_completion_creates_followup_finance_task(tmp_path):
+    db = tmp_path / "policy-review.sqlite3"
+    tickets = TicketService(db)
+    tasks = TaskService(db)
+    cases = RefundCaseService(db)
+    ticket = tickets.create_ticket(
+        "guest-1", "申请退款", category="TRANSACTION_ORDER",
+        booking_id="BOOK-POLICY-REVIEW", idempotency_key="policy-review-ticket",
+        metadata={"intent": "cancel_or_refund", "issue_type": "CANCELLATION_REFUND"},
+    )["ticket"]
+    case = cases.create_case(
+        ticket_id=ticket["ticket_id"], booking_id="BOOK-POLICY-REVIEW",
+        guest_id="guest-1",
+        decision={"decision": "MANUAL_REVIEW", "reason_code": "ORDER_POLICY_SNAPSHOT_MISSING"},
+        booking_snapshot={"paid_amount_cents": 50000, "already_refunded_amount_cents": 0, "currency": "CNY"},
+        policy_snapshot={},
+    )["case"]
+    task = tasks.create_task(
+        ticket_id=ticket["ticket_id"], task_type="REFUND_POLICY_REVIEW",
+        department="FRONT_DESK", title="核验下单时政策",
+        idempotency_key="policy-review-task",
+    )["task"]
+    workflow = ServiceWorkflow(tickets, tasks, cases)
+    assert workflow.transition_task(task["task_id"], "ACCEPTED", "staff-1", "FRONT_DESK")["ok"]
+    assert workflow.transition_task(task["task_id"], "IN_PROGRESS", "staff-1", "FRONT_DESK")["ok"]
+    completed = workflow.transition_task(
+        task["task_id"], "COMPLETED", "staff-1", "FRONT_DESK",
+        result_summary="已从订单档案核实政策版本",
+        result_evidence={
+            "policy_id": "POLICY-ARCHIVED-01",
+            "policy_version": "3",
+            "source_reference": "ORDER-ARCHIVE-2026-001",
+            "conclusion": "订单创建时适用政策已核实",
+        },
+    )
+    assert completed["ok"] is True
+    assert completed["followup_task"]["ok"] is True
+    assert completed["followup_task"]["task"]["task_type"] == "REFUND_VERIFICATION"
+    updated_case = cases.get_by_ticket(ticket["ticket_id"])
+    assert updated_case["refund_status"] == "PENDING_VERIFICATION"
+    assert updated_case["decision"]["policy_review"]["source_reference"] == "ORDER-ARCHIVE-2026-001"
+
+
+def test_refund_verification_evidence_must_match_order_snapshot(tmp_path):
+    tickets, tasks, cases, ticket_id, _, task = _refund_services(tmp_path)
+    workflow = ServiceWorkflow(tickets, tasks, cases)
+    assert workflow.transition_task(task["task_id"], "ACCEPTED", "staff-1", "FINANCE")["ok"]
+    assert workflow.transition_task(task["task_id"], "IN_PROGRESS", "staff-1", "FINANCE")["ok"]
+    result = workflow.transition_task(
+        task["task_id"], "COMPLETED", "staff-1", "FINANCE",
+        result_summary="已核验",
+        result_evidence={
+            "paid_amount_cents": 10000,
+            "already_refunded_amount_cents": 0,
+            "refundable_amount_cents": 10000,
+            "currency": "CNY",
+            "verification_reference": "PAYMENT-VERIFY-MISMATCH",
+            "conclusion": "金额已核验",
+        },
+    )
+    assert result["ok"] is False
+    assert result["error"] == "refund_evidence_does_not_match_order_snapshot"
+    assert tasks.get_task(task["task_id"])["status"] == "IN_PROGRESS"
+
+
+def test_guest_refund_progress_includes_owner_safe_latest_case_summary(tmp_path):
+    tickets, tasks, cases, ticket_id, case, task = _refund_services(tmp_path)
+    workflow = ServiceWorkflow(tickets, tasks, cases)
+    progress = workflow.get_guest_ticket_progress(ticket_id, "guest-1")
+    assert progress["ok"] is True
+    summary = progress["refund_summary"]
+    assert summary["refund_status"] == "PENDING_VERIFICATION"
+    assert summary["paid_amount_cents"] == 128000
+    assert summary["refundable_amount_cents"] is None
+    assert "booking_snapshot" not in str(progress)
+    assert "policy_snapshot" not in str(progress)
