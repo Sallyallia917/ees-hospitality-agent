@@ -362,6 +362,7 @@ class ServiceWorkflow:
             if refund_case:
                 decision = refund_case.get("decision") or {}
                 verification = decision.get("staff_verification") or {}
+                policy_review = decision.get("policy_review") or {}
                 refund_summary = {
                     "refund_status": refund_case.get("refund_status"),
                     "decision": decision.get("decision"),
@@ -376,6 +377,8 @@ class ServiceWorkflow:
                     "policy_version": decision.get("policy_version"),
                     "verification_conclusion": verification.get("conclusion"),
                     "verification_summary": verification.get("result_summary"),
+                    "policy_review_conclusion": policy_review.get("conclusion") or policy_review.get("result_summary"),
+                    "policy_review_source_reference": policy_review.get("source_reference"),
                     "refund_record_amount_cents": (decision.get("refund_record") or {}).get("amount_cents"),
                     "refund_record_reference": (decision.get("refund_record") or {}).get("reference"),
                 }
