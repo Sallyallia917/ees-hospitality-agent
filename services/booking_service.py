@@ -118,7 +118,6 @@ class BookingService:
             "booking_id", "booking_status", "check_in", "check_out", "created_at",
             "cancellation_policy_id", "paid_amount_cents", "currency",
             "already_refunded_amount_cents", "cancellation_policy_snapshot",
-            "synthetic_payment_data",
         )
         internal_booking = {key: booking.get(key) for key in fields}
         audit_id = self._audit(principal, booking_id, "get_refund_booking", "ok")
