@@ -13,7 +13,7 @@ class RefundWorkflow:
                               description, idempotency_key, operation_id=None):
         booking = dict(booking or {})
         policy = dict(policy or {})
-        order_snapshot = booking.get("cancellation_policy_snapshot")
+        order_snapshot = booking.get("cancellation_policy_snapshot") or {}
         decision = evaluate_refund(
             booking=booking,
             policy=policy,
