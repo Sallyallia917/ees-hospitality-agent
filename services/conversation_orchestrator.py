@@ -258,6 +258,19 @@ class ConversationOrchestrator:
             reason = str(message).strip() or "住客未接受系统试算金额，要求人工复核。"
             return self._create_manual_refund_review(reason, principal, context, route, current)
 
+        if (
+            current.get("operation_type") == "cancel_or_refund"
+            and stage == "awaiting_quote_confirmation"
+            and sub == "reject_transaction"
+            and wants_cancel
+        ):
+            completed = complete_operation(context, "cancelled_by_user", user_confirmed=False)
+            return self._simple(
+                route, "cancelled_by_user",
+                "好的，已停止本次退款申请，没有创建工单或执行任何订单操作。",
+                "transaction_aborted", data={"operation": completed},
+            )
+
         if sub == "clarify_trip_change":
             return self._trip_change_clarification(message, context, route)
         if sub == "booking_change_handoff":
