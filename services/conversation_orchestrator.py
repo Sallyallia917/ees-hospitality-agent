@@ -562,6 +562,13 @@ class ConversationOrchestrator:
                 f"预计可退：{amount(verification.get('refundable_amount_cents', decision.get('refundable_amount_cents')))}；"
                 f"预计违约金：{amount(verification.get('penalty_amount_cents', decision.get('penalty_amount_cents')))}。"
             )
+            policy_review = decision.get("policy_review") or {}
+            if policy_review.get("conclusion") or policy_review.get("result_summary"):
+                lines.append(
+                    "订单创建时政策复核结果：" +
+                    str(policy_review.get("conclusion") or policy_review.get("result_summary"))
+                    + "；来源凭证：" + str(policy_review.get("source_reference") or "未提供")
+                )
             if verification.get("conclusion") or verification.get("result_summary"):
                 lines.append(
                     "工作人员核验结果：" +
