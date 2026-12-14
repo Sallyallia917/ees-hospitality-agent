@@ -236,15 +236,19 @@ class ServiceWorkflow:
                     if all(value is not None for value in (paid_amount, refunded_amount, verified_amount))
                     else None
                 )
-                decision_patch = {
-                    "staff_verification": {
-                        **evidence,
-                        "penalty_amount_cents": derived_penalty,
-                        "result_summary": result.get("task", {}).get("result_summary"),
-                        "verified_by": actor_id,
-                        "verified_at": result.get("task", {}).get("updated_at"),
-                    }
+                evidence_record = {
+                    **evidence,
+                    "penalty_amount_cents": derived_penalty,
+                    "result_summary": result.get("task", {}).get("result_summary"),
+                    "verified_by": actor_id,
+                    "verified_at": result.get("task", {}).get("updated_at"),
                 }
+                evidence_key = (
+                    "policy_review"
+                    if updated_task.get("task_type") == "REFUND_POLICY_REVIEW"
+                    else "staff_verification"
+                )
+                decision_patch = {evidence_key: evidence_record}
                 refund_case_sync = self.refund_case_service.update_status(
                     refund_case["refund_case_id"], target_case_status,
                     actor_id=actor_id,
