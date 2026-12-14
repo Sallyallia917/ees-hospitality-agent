@@ -1,31 +1,68 @@
 # EES 2.0.3 Refund Operating Model
 
-## 1. Data ownership
+## 1. Product principle and lifecycle boundary
 
-- **Booking snapshot** is the source of truth for the booking-time cancellation policy and payment facts. The evaluator must not replace a missing booking-time snapshot with the current policy.
-- **RefundCase** is the source of truth for refund eligibility, calculated amounts, staff verification, manual approval and the final external refund record.
-- **Task** is the unit of staff execution. Its status and append-only task events record who accepted, processed and completed each step.
-- **Ticket** is the guest-facing service request container. For task-backed work, its status is a projection of linked Tasks; staff should not independently edit it while those Tasks exist.
+A guest asking about a refund is not yet authorizing a refund request. EES must first evaluate eligibility and calculate a quote. It must not create a Ticket, RefundCase or staff Task until the guest either accepts an eligible quote or explicitly authorizes a human review.
 
-All monetary values are integer minor units (for CNY, fen). The UI formats them as currency for display.
+The lifecycle is:
 
-## 2. Initial state
+`REQUEST → ORDER/POLICY LOOKUP → ELIGIBILITY EVALUATION → REFUND QUOTE → GUEST DECISION → (REFUND TASK | HUMAN REVIEW TASK | NO CASE) → STAFF VERIFICATION → HUMAN APPROVAL → EXTERNAL REFUND RECORD → GUEST UPDATE`
 
-On a confirmed refund request:
+The four decision outcomes are distinct:
+- `FULL_REFUND`: eligible for the full remaining refundable balance.
+- `PARTIAL_REFUND`: eligible after the policy penalty and prior refunds are deducted.
+- `NON_REFUNDABLE`: no self-service refund amount is available; do not create a normal refund task.
+- `MANUAL_REVIEW`: the system cannot safely determine eligibility/amount; ask the guest whether they want human review before creating a case.
 
-| Object | Initial status | Meaning |
-|---|---|---|
-| Ticket | `SUBMITTED` | Guest request is registered and waiting for staff |
-| Task | `OPEN` | Staff task is created but not yet accepted |
-| RefundCase | `PENDING_VERIFICATION` or `POLICY_REVIEW_REQUIRED` | Eligibility calculation exists, or booking-time policy evidence needs manual review |
+A booking whose check-in time has passed is `NON_REFUNDABLE` under this demo business rule, even if its historical policy/payment snapshot is missing. This temporal guard must run before the historical policy snapshot requirement. If the guest disputes the result, the guest may explicitly authorize a human review.
 
-The initial Task is one of:
-- `REFUND_VERIFICATION`: finance verifies payment, prior refunds and the calculated refundable amount.
-- `REFUND_POLICY_REVIEW`: front desk verifies the policy that applied when the booking was created. A current policy must not be substituted.
+## 2. Source of truth
 
-The staff task must show the booking ID, paid amount, prior refunded amount, calculated penalty/refund, decision reason, policy ID/version/time zone and each applicable cancellation-rule window. Unknown values must be shown as pending verification, not as zero.
+- **Booking-time policy snapshot**: immutable source for the cancellation policy applicable when the booking was made. A current policy must never silently replace it.
+- **Booking/payment snapshot**: source for check-in time, booking status, paid amount, currency and previously refunded amount.
+- **RefundCase**: source for the evaluated decision, guest-authorized review, staff verification, approval and final external refund record.
+- **Task**: unit of staff execution; status and append-only task events record responsibility, progress and evidence.
+- **Ticket**: guest-facing case container created only after guest confirmation or explicit authorization for human review.
+- **Conversation context**: stores the current quote, original request, guest decision and handoff reason during the active dialogue. On case creation, the original request, quote and guest statement are copied into Ticket metadata/description and RefundCase events so staff can understand why the case exists.
 
-## 3. Task status transitions
+All money is stored as integer minor units (for CNY, fen). UI displays formatted currency. Unknown values are null/“待核验”, never silently converted to zero.
+
+## 3. Guest decision gate
+
+### 3.1 Full or partial refund quote
+
+The assistant must show:
+- booking ID, room/property, booking status and check-in date;
+- paid amount and prior refunded amount;
+- matched order-time cancellation window and policy ID/version;
+- penalty rate/amount and estimated refundable amount;
+- calculation reason and quote timestamp.
+
+Then ask the guest to choose:
+- **Accept quote**: create the refund Ticket, RefundCase and finance verification Task.
+- **Do not accept / request human review**: create a human review Ticket/Task and preserve the quoted amount plus the guest's objection.
+- **Cancel request**: create no Ticket, RefundCase or Task.
+
+The quote must be recalculated at confirmation time. If the decision or amount changed, show the new quote and ask for confirmation again; do not create a task against a stale quote.
+
+### 3.2 Non-refundable result
+
+For `NON_REFUNDABLE`, explain the applicable rule politely and state that no self-service refund task has been created. Offer human review for exceptional circumstances or disputed booking facts. Only create a manual-review case after the guest explicitly asks for it.
+
+### 3.3 Cannot calculate safely
+
+For `MANUAL_REVIEW`, explain which source evidence is missing or inconsistent. Do not present an invented amount and do not create a normal refund task. Ask whether the guest wants human review. If accepted, create a policy/manual-review Task with the original request, missing evidence, system reason and guest statement attached.
+
+## 4. Initial object states after the guest decision
+
+| Guest decision | Ticket | RefundCase | Initial Task |
+|---|---|---|---|
+| Accept FULL/PARTIAL quote | `SUBMITTED` | `PENDING_VERIFICATION` | `REFUND_VERIFICATION / OPEN` |
+| Authorize human review | `SUBMITTED` | `POLICY_REVIEW_REQUIRED` or `MANUAL_REVIEW` | `REFUND_POLICY_REVIEW / OPEN` |
+| Decline and cancel | Not created | Not created | Not created |
+| NON_REFUNDABLE, no dispute | Not created | Not created | Not created |
+
+## 5. Task state transitions
 
 | Task status | Staff-facing label | Meaning |
 |---|---|---|
@@ -34,12 +71,15 @@ The staff task must show the booking ID, paid amount, prior refunded amount, cal
 | `IN_PROGRESS` | 处理中 | Work is underway |
 | `BLOCKED` | 处理受阻 | Work cannot proceed without coordination |
 | `PENDING_REVIEW` | 待复核 | Work is submitted for review |
-| `COMPLETED` | 已完成 | This task's execution evidence is complete |
+| `COMPLETED` | 已完成 | Required execution evidence is complete |
 | `CANCELLED` | 已取消 | Task was cancelled under an allowed transition |
 
-The UI only offers transitions allowed from the current state. A Task cannot be completed with a summary alone: refund tasks require structured evidence.
+The UI only offers valid next transitions. Completing a refund task requires structured evidence; a summary alone is insufficient. The UI must show which fields are missing and what source document is required.
 
-## 4. Ticket status projection
+- `REFUND_VERIFICATION`: paid amount, prior refunded amount, refundable amount, currency, verification reference and conclusion. If the case is manual review, an explicit override reason is also mandatory.
+- `REFUND_POLICY_REVIEW`: historical policy ID/version, archived source reference and review conclusion. Current policy must not be substituted for missing historical evidence.
+
+## 6. Ticket status projection
 
 For Tickets with linked Tasks, Task state is the operational source of truth:
 
@@ -49,44 +89,45 @@ For Tickets with linked Tasks, Task state is the operational source of truth:
 | Any Task `ACCEPTED`, none later | `ASSIGNED` |
 | Any Task `IN_PROGRESS` or `PENDING_REVIEW` | `PROCESSING` |
 | Any Task `BLOCKED` or `CANCELLED` | `ESCALATED` |
-| All Tasks `COMPLETED` | `PROCESSING`, pending staff's final business confirmation |
+| All Tasks `COMPLETED` | `PROCESSING`, pending final business confirmation |
 
-Task completion does **not** mean the guest's issue is resolved, and it does not mean a refund has been paid. Task-backed Tickets therefore do not expose a separate free-form status editor. Tickets without Tasks may be advanced manually, but only through valid transitions.
+Task completion does not mean the guest's issue is resolved or that money has arrived. Task-backed Tickets do not expose a duplicate free-form status editor. A Ticket becomes `RESOLVED` only after the business outcome is recorded and communicated.
 
-## 5. Refund-specific lifecycle
+## 7. Refund execution and closure
 
-1. **Eligibility evaluation**: `RefundPolicyEvaluator` calculates `FULL_REFUND`, `PARTIAL_REFUND`, `NON_REFUNDABLE` or `MANUAL_REVIEW` from the order-time snapshot.
-2. **Policy review, when required**: completing `REFUND_POLICY_REVIEW` stores the source and conclusion in RefundCase and creates a follow-up finance `REFUND_VERIFICATION` Task.
-3. **Financial verification**: staff evidence must match the order's paid and previously-refunded amounts. For automatically calculated cases, the verified refundable amount must match the policy calculation. For manual-review cases, staff must provide a reason for the manual amount.
-4. **Pending final confirmation**: completing `REFUND_VERIFICATION` moves RefundCase to `VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION`. Ticket remains `PROCESSING`.
-5. **Manual approval**: an authorized demo staff action moves the case to `APPROVED_FOR_MANUAL_REFUND`. This records approval only; it does not call a payment API.
-6. **External refund record**: after the operator completes the refund outside EES, they enter the actual amount and payment-channel reference. RefundCase moves to `REFUND_RECORDED`; only then may the Ticket be marked `RESOLVED`.
+1. **Financial verification**: staff evidence must match the booking/payment snapshot and the accepted quote. For manual-review cases, staff must provide an explicit reason for any changed amount.
+2. **Pending final confirmation**: completing `REFUND_VERIFICATION` moves RefundCase to `VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION`; Ticket remains `PROCESSING`.
+3. **Human approval**: an authorized demo staff action moves the case to `APPROVED_FOR_MANUAL_REFUND`. This records approval only; it does not call a payment API.
+4. **External refund record**: after the operator completes the refund outside EES, they enter the actual amount and payment-channel reference. RefundCase moves to `REFUND_RECORDED`.
+5. **Guest notification and closure**: only after the refund record or final rejection outcome is recorded and communicated may the Ticket be marked `RESOLVED`.
 
-RefundCase statuses:
+## 8. Guest follow-up and audit
 
-| Status | Guest-facing meaning |
-|---|---|
-| `POLICY_REVIEW_REQUIRED` | Waiting for booking-time policy evidence |
-| `PENDING_VERIFICATION` | Waiting for financial eligibility/amount verification |
-| `VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION` | Verification complete; waiting for final human confirmation |
-| `APPROVED_FOR_MANUAL_REFUND` | Approved; refund must be performed outside EES |
-| `REFUND_RECORDED` | External refund completion and reference recorded |
-| `MANUAL_REVIEW` | Needs manual investigation |
-| `REJECTED` | Request not approved |
+A repeat question must read the latest owner-authorized RefundCase/Ticket state, not infer progress from Ticket status alone. The response includes:
+- current business state and what happens next;
+- original quote and guest acceptance/dispute;
+- policy-review and finance-verification conclusions;
+- actual refund amount/reference only after `REFUND_RECORDED`.
 
-## 6. Guest follow-up behavior
+Ticket metadata/description and append-only RefundEvent/TaskEvent records must preserve the original request, quoted decision, guest choice, dispute/handoff reason, staff evidence and timestamps. Do not expose raw internal metadata, staff-only notes or another guest's records.
 
-A repeat question about refund progress must read the latest RefundCase projection, not infer the result from Ticket status alone. The response should include:
-- understandable refund status;
-- system eligibility decision and reason;
-- paid amount, prior refunded amount, estimated/verified penalty and refundable amount;
-- staff verification conclusion when available;
-- actual refund amount and external reference only after `REFUND_RECORDED`.
+## 9. Scenario-based acceptance matrix
 
-Before `REFUND_RECORDED`, the guest response must explicitly say that verification or approval does not mean the money has arrived.
+| Scenario | Expected guest response | Ticket/Task creation |
+|---|---|---|
+| Check-in time has passed | Explain no self-service refund; offer exceptional human review | None unless guest requests human review |
+| Within non-refundable policy window | Explain rule and amount (zero) | None unless guest disputes |
+| Full refund | Show paid/prior refund/penalty/refundable amount; ask consent | Only after acceptance |
+| Partial refund | Show fee rate, penalty and net refundable amount; ask consent | Only after acceptance |
+| Guest accepts quote | Confirm accepted amount and next verification step | Refund Ticket + finance Task |
+| Guest rejects quote | Preserve objection and route to human review | Only after explicit handoff |
+| Historical policy snapshot missing | Explain no reliable calculation; ask whether to transfer | Only after explicit handoff |
+| Policy/payment evidence conflicts | Fail closed; no invented amount | Human review only after authorization |
+| Guest cancels before confirmation | Confirm request stopped | No Ticket/Task |
+| Staff evidence incomplete | Explain missing evidence; keep Task in current state | No false completion |
+| Staff verification complete | Say verified, pending approval; not paid | Ticket remains PROCESSING |
+| External refund recorded | Show actual amount/reference | Resolve Ticket after guest update |
 
-Guest progress is owner-scoped. Raw Ticket metadata, staff assignments, internal payment markers and unrestricted event payloads are not exposed.
+## 10. Scope boundary
 
-## 7. Scope boundary
-
-This is a synthetic-data workflow. EES does not connect to a real PMS/OTA or payment gateway, does not cancel a real booking and does not move money. `REFUND_RECORDED` is an operator-entered record of an external action, not an API execution result.
+This is a synthetic-data workflow. EES does not connect to a real PMS/OTA or payment gateway, does not cancel a real booking and does not move money. `REFUND_RECORDED` is an operator-entered record of an external action, not a payment API execution result.
