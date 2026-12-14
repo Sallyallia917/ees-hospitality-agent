@@ -371,6 +371,8 @@ class ServiceWorkflow:
                     "policy_version": decision.get("policy_version"),
                     "verification_conclusion": verification.get("conclusion"),
                     "verification_summary": verification.get("result_summary"),
+                    "refund_record_amount_cents": (decision.get("refund_record") or {}).get("amount_cents"),
+                    "refund_record_reference": (decision.get("refund_record") or {}).get("reference"),
                 }
 
         # Do not expose raw Ticket metadata/history or staff assignment data
