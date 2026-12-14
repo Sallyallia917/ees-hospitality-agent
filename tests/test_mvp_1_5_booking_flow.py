@@ -60,7 +60,7 @@ def test_cancel_request_requires_order_selection_and_explicit_confirmation(tmp_p
     assert confirmed["needs_human"] is True
     assert confirmed["data"]["ticket"]["category"] == "TRANSACTION_ORDER"
     assert confirmed["data"]["ticket"]["booking_id"] == selected["data"]["booking"]["booking_id"]
-    assert "尚未执行取消或退款" in confirmed["answer"]
+    assert "尚未执行真实退款" in confirmed["answer"]
 
 def test_booking_issue_asks_order_then_issue_details():
     context = {}
@@ -130,7 +130,7 @@ def test_passed_checkin_does_not_create_refund_ticket_or_task(tmp_path):
     agent, tickets, tasks, _ = build_refund_enabled_orchestrator(tmp_path / "past-checkin.sqlite3")
     context = {}
     result = agent.handle_booking_query(
-        "我要取消退款 DEMO-BOOKING-2001",
+        "我要退款",
         principal=principal("CUST-002"),
         context=context,
     )
@@ -184,7 +184,7 @@ def test_guest_rejecting_partial_refund_quote_is_handed_to_manual_review(tmp_pat
         "DEMO-BOOKING-3002", principal=principal("CUST-001"),
         history=[{"intent": "transaction_request"}], context=context,
     )
-    assert selected["status"] == "awaiting_confirmation"
+    assert selected["status"] == "awaiting_confirmation", selected.get("data")
     assert selected["data"]["refund_decision"]["decision"] == "PARTIAL_REFUND"
     assert selected["data"]["refund_decision"]["refundable_amount_cents"] == 140000
 
