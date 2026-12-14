@@ -99,7 +99,7 @@ class BookingService:
         return {"status": status, **detail, "audit_id": audit_id}
 
     def get_my_refund_booking(self, principal, booking_id):
-        """Return payment/policy evidence only to the authenticated internal refund workflow."""
+        """Return owner-authorized payment and policy evidence for refund decisions."""
         if not principal_is_valid(principal):
             audit_id = self._audit(principal, booking_id, "get_refund_booking", "unauthenticated")
             return {"status": "unauthenticated", "booking": None, "audit_id": audit_id}
