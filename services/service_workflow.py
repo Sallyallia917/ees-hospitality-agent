@@ -174,6 +174,7 @@ class ServiceWorkflow:
             for evidence_key, snapshot_key in (
                 ("paid_amount_cents", "paid_amount_cents"),
                 ("already_refunded_amount_cents", "already_refunded_amount_cents"),
+                ("currency", "currency"),
             ):
                 if evidence.get(evidence_key) != booking_snapshot.get(snapshot_key):
                     return {
