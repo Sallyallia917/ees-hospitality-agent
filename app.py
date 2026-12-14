@@ -391,6 +391,11 @@ with tab_tickets:
                             c_paid.metric("订单实付", display_money(refund_summary.get("paid_amount_cents")))
                             c_penalty.metric("预计违约金", display_money(refund_summary.get("penalty_amount_cents")))
                             c_refund.metric("预计可退", display_money(refund_summary.get("refundable_amount_cents")))
+                            if refund_summary.get("policy_review_conclusion"):
+                                st.info(
+                                    "订单政策复核：" + str(refund_summary.get("policy_review_conclusion"))
+                                    + "；来源凭证：" + str(refund_summary.get("policy_review_source_reference") or "未提供")
+                                )
                             if refund_summary.get("verification_conclusion") or refund_summary.get("verification_summary"):
                                 st.success("员工核验结果：" + str(refund_summary.get("verification_conclusion") or refund_summary.get("verification_summary")))
                             if refund_summary.get("refund_status") == "REFUND_RECORDED":
