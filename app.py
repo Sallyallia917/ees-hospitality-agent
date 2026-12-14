@@ -356,6 +356,11 @@ with tab_tickets:
                             c_refund.metric("预计可退", display_money(refund_summary.get("refundable_amount_cents")))
                             if refund_summary.get("verification_conclusion") or refund_summary.get("verification_summary"):
                                 st.success("员工核验结果：" + str(refund_summary.get("verification_conclusion") or refund_summary.get("verification_summary")))
+                            if refund_summary.get("refund_status") == "REFUND_RECORDED":
+                                st.success(
+                                    "退款已登记：" + display_money(refund_summary.get("refund_record_amount_cents"))
+                                    + "；凭证编号：" + str(refund_summary.get("refund_record_reference") or "未提供")
+                                )
                             if refund_summary.get("refund_status") != "REFUND_RECORDED":
                                 st.caption("注意：核验完成不等于退款已到账；需人工最终确认并登记。")
                         for task in progress["tasks"]:
