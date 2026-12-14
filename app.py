@@ -264,6 +264,28 @@ with tab_booking:
                         c_dates.metric("入住日期", str(booking.get("check_in") or "")[:10] or "未提供")
                         st.caption("订单状态来自演示订单数据；当前版本仅查询和展示，不修改订单状态。")
                         st.json(booking)
+                        refund_detail = st.session_state.ees_booking_service.get_my_refund_booking(
+                            principal, st.session_state.ees_selected_booking
+                        )
+                        if refund_detail.get("status") == "ok":
+                            payment = refund_detail.get("booking") or {}
+                            paid = payment.get("paid_amount_cents")
+                            refunded = payment.get("already_refunded_amount_cents")
+                            currency = payment.get("currency") or "CNY"
+                            def booking_money(cents):
+                                return "未记录" if cents is None else f"{int(cents) / 100:.2f} {currency}"
+                            remaining = (
+                                max(0, int(paid) - int(refunded or 0))
+                                if paid is not None else None
+                            )
+                            st.markdown("#### 订单支付信息")
+                            c_paid, c_refunded, c_balance = st.columns(3)
+                            c_paid.metric("订单实付", booking_money(paid))
+                            c_refunded.metric("历史已退", booking_money(refunded))
+                            c_balance.metric("未退款余额（未扣违约金）", booking_money(remaining))
+                            st.caption("支付信息仅对当前已认证订单本人展示；未退款余额不等于最终可退金额。")
+                        else:
+                            st.warning("暂时无法读取订单支付信息；退款资格与金额需由工作人员核验。")
                         st.markdown("#### 房源信息")
                         if prop:
                             st.write(f'**{prop["property_name"]}** · {prop["property_type"]}')
@@ -279,8 +301,23 @@ with tab_booking:
                                 f'政策编号：{policy["policy_id"]} · 版本：{policy["version"]} · 时区：{policy["timezone"]}'
                             )
                             for window in policy.get("windows", []):
-                                st.write("• " + window.get("label", "规则说明缺失"))
-                            st.warning("以上为订单绑定政策的展示，不代表已计算实时退款金额，也不会执行取消或退款。")
+                                parts = [window.get("label", "规则说明缺失")]
+                                lower = window.get("min_hours_before_checkin_exclusive")
+                                upper = window.get("max_hours_before_checkin_inclusive")
+                                if lower is not None and upper is not None:
+                                    parts.append(f"入住前 {lower} 至 {upper} 小时")
+                                elif lower is not None:
+                                    parts.append(f"入住前超过 {lower} 小时")
+                                elif upper is not None:
+                                    parts.append(f"入住前不超过 {upper} 小时")
+                                if window.get("fee_type") == "percentage":
+                                    parts.append(f"违约金 {float(window.get('fee_rate') or 0) * 100:g}%")
+                                elif window.get("fee_type") == "none":
+                                    parts.append("不收违约金")
+                                elif window.get("fee_type") == "non_refundable":
+                                    parts.append("不可退款")
+                                st.write("• " + "；".join(parts))
+                            st.warning("以上为订单绑定政策；最终可退金额还需按申请时点、历史退款及订单快照计算，不会执行取消或退款。")
                         else:
                             st.warning("未找到该订单绑定的政策，不能推断取消规则。")
                         if detail.get("missing_fields"):
