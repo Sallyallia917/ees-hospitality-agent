@@ -189,10 +189,20 @@ class ServiceWorkflow:
                     if updated_task.get("task_type") == "REFUND_POLICY_REVIEW"
                     else "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION"
                 )
+                evidence = result.get("task", {}).get("result_evidence") or {}
+                decision_patch = {
+                    "staff_verification": {
+                        **(evidence if isinstance(evidence, dict) else {}),
+                        "result_summary": result.get("task", {}).get("result_summary"),
+                        "verified_by": actor_id,
+                        "verified_at": result.get("task", {}).get("updated_at"),
+                    }
+                }
                 refund_case_sync = self.refund_case_service.update_status(
                     refund_case["refund_case_id"], target_case_status,
                     actor_id=actor_id,
                     note="退款核验任务已完成；尚未执行真实退款。",
+                    decision_patch=decision_patch,
                 )
                 if not refund_case_sync.get("ok"):
                     result["refund_case_sync"] = refund_case_sync
