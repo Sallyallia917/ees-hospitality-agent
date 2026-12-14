@@ -162,6 +162,36 @@ class ServiceWorkflow:
         if task is None:
             return {"ok": False, "error": "not_found"}
 
+        if new_status == "COMPLETED" and task.get("task_type") == "REFUND_VERIFICATION":
+            refund_case = (
+                self.refund_case_service.get_by_ticket(task["ticket_id"])
+                if self.refund_case_service is not None else None
+            )
+            if refund_case is None:
+                return {"ok": False, "error": "refund_case_not_found"}
+            evidence = result_evidence if isinstance(result_evidence, dict) else {}
+            booking_snapshot = refund_case.get("booking_snapshot") or {}
+            for evidence_key, snapshot_key in (
+                ("paid_amount_cents", "paid_amount_cents"),
+                ("already_refunded_amount_cents", "already_refunded_amount_cents"),
+            ):
+                if evidence.get(evidence_key) != booking_snapshot.get(snapshot_key):
+                    return {
+                        "ok": False,
+                        "error": "refund_evidence_does_not_match_order_snapshot",
+                        "field": evidence_key,
+                    }
+            decision = refund_case.get("decision") or {}
+            expected_refund = decision.get("refundable_amount_cents")
+            if expected_refund is not None and evidence.get("refundable_amount_cents") != expected_refund:
+                return {
+                    "ok": False,
+                    "error": "refund_amount_differs_from_policy_calculation",
+                    "expected_refundable_amount_cents": expected_refund,
+                }
+            if decision.get("decision") == "MANUAL_REVIEW" and not str(evidence.get("manual_override_reason") or "").strip():
+                return {"ok": False, "error": "manual_review_reason_required"}
+
         result = self.task_service.transition_task(
             task_id,
             new_status,
@@ -213,6 +243,30 @@ class ServiceWorkflow:
                 )
                 if not refund_case_sync.get("ok"):
                     result["refund_case_sync"] = refund_case_sync
+                elif updated_task.get("task_type") == "REFUND_POLICY_REVIEW":
+                    policy_evidence = evidence if isinstance(evidence, dict) else {}
+                    followup = self.task_service.create_task(
+                        ticket_id=task["ticket_id"],
+                        task_type="REFUND_VERIFICATION",
+                        department="FINANCE",
+                        title="依据已核实政策核验退款金额",
+                        description=(
+                            "前置政策核验已完成。"
+                            f"政策编号：{policy_evidence.get('policy_id') or '待核对'}；"
+                            f"版本：{policy_evidence.get('policy_version') or '待核对'}；"
+                            f"来源凭证：{policy_evidence.get('source_reference') or '未提供'}。"
+                            f"政策核验结论：{policy_evidence.get('conclusion') or '未提供'}。"
+                            "请依据订单支付凭证、历史退款记录和上述政策来源核验退款金额；"
+                            "若仍无法确认，填写人工复核原因，不得猜测金额。"
+                        ),
+                        priority="HIGH",
+                        idempotency_key=f"refund:{task['ticket_id']}:verification-after-policy-review",
+                        actor_id=actor_id,
+                        actor_role=actor_role,
+                    )
+                    result["followup_task"] = followup
+                    if not followup.get("ok"):
+                        result["followup_task_sync_error"] = followup.get("error")
 
         ticket_sync = self.sync_ticket_status(
             task["ticket_id"], actor_id=actor_id
