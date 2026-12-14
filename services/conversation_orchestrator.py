@@ -537,9 +537,27 @@ class ConversationOrchestrator:
             currency = verification.get("currency") or decision.get("currency") or "CNY"
             def amount(cents):
                 return "待核验" if cents is None else f"{int(cents) / 100:.2f} {currency}"
+            refund_status_labels = {
+                "POLICY_REVIEW_REQUIRED": "待核验订单创建时政策",
+                "PENDING_VERIFICATION": "待核验退款资格与金额",
+                "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION": "核验完成，待人工最终确认",
+                "APPROVED_FOR_MANUAL_REFUND": "已批准，待人工登记退款",
+                "REFUND_RECORDED": "已登记退款",
+                "MANUAL_REVIEW": "转人工复核",
+                "REJECTED": "申请未通过",
+            }
+            decision_labels = {
+                "FULL_REFUND": "符合全额退款条件",
+                "PARTIAL_REFUND": "符合部分退款条件",
+                "NON_REFUNDABLE": "按订单规则不可退款",
+                "MANUAL_REVIEW": "暂不能自动判断，需人工核验",
+            }
+            booking_snapshot = refund_case.get("booking_snapshot") or {}
             lines.append(
-                f"{item['ticket_id']}｜退款状态：{refund_case.get('refund_status')}；"
-                f"系统初判：{decision.get('decision') or '待核验'}；"
+                f"{item['ticket_id']}｜退款处理：{refund_status_labels.get(refund_case.get('refund_status'), refund_case.get('refund_status'))}；"
+                f"系统初判：{decision_labels.get(decision.get('decision'), decision.get('decision') or '待核验')}；"
+                f"订单实付：{amount(booking_snapshot.get('paid_amount_cents'))}；"
+                f"历史已退：{amount(booking_snapshot.get('already_refunded_amount_cents') or 0)}；"
                 f"预计可退：{amount(verification.get('refundable_amount_cents', decision.get('refundable_amount_cents')))}；"
                 f"预计违约金：{amount(decision.get('penalty_amount_cents'))}。"
             )
