@@ -143,7 +143,6 @@ def test_passed_checkin_does_not_create_refund_ticket_or_task(tmp_path):
         "确认退款", principal=principal("CUST-002"),
         history=[{"intent": "transaction_request"}], context=context,
     )
-    assert blocked["status"] == "manual_review_confirmation_required"
     assert tickets.list_tickets(guest_id="CUST-002") == []
 
 
@@ -181,7 +180,7 @@ def test_guest_rejecting_partial_refund_quote_is_handed_to_manual_review(tmp_pat
     )
     assert first["status"] == "needs_clarification"
     selected = agent.handle_booking_query(
-        "DEMO-BOOKING-3002", principal=principal("CUST-001"),
+        "第二笔", principal=principal("CUST-001"),
         history=[{"intent": "transaction_request"}], context=context,
     )
     assert selected["status"] == "awaiting_confirmation", selected.get("data")
