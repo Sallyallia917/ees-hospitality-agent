@@ -567,6 +567,12 @@ class ConversationOrchestrator:
                     "工作人员核验结果：" +
                     str(verification.get("conclusion") or verification.get("result_summary"))
                 )
+            refund_record = decision.get("refund_record") or {}
+            if refund_case.get("refund_status") == "REFUND_RECORDED":
+                lines.append(
+                    f"退款已登记：{amount(refund_record.get('amount_cents'))}；"
+                    f"凭证编号：{refund_record.get('reference') or '未提供'}。"
+                )
             if refund_case.get("refund_status") != "REFUND_RECORDED":
                 lines.append("说明：当前记录不代表退款已到账，实际退款仍需人工确认并登记。")
         lines.append("以上为当前演示工单记录；系统不会据此推断现场人员已完成服务。")
