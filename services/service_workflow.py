@@ -365,7 +365,7 @@ class ServiceWorkflow:
                     "paid_amount_cents": (refund_case.get("booking_snapshot") or {}).get("paid_amount_cents"),
                     "already_refunded_amount_cents": (refund_case.get("booking_snapshot") or {}).get("already_refunded_amount_cents"),
                     "refundable_amount_cents": verification.get("refundable_amount_cents", decision.get("refundable_amount_cents")),
-                    "penalty_amount_cents": decision.get("penalty_amount_cents"),
+                    "penalty_amount_cents": verification.get("penalty_amount_cents", decision.get("penalty_amount_cents")),
                     "currency": verification.get("currency", decision.get("currency") or "CNY"),
                     "policy_id": decision.get("policy_id"),
                     "policy_version": decision.get("policy_version"),
