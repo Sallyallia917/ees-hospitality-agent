@@ -455,11 +455,24 @@ with tab_tickets:
                     c_paid, c_refunded, c_penalty, c_refundable = st.columns(4)
                     c_paid.metric("订单实付", staff_money((refund_case.get("booking_snapshot") or {}).get("paid_amount_cents")))
                     c_refunded.metric("历史已退", staff_money((refund_case.get("booking_snapshot") or {}).get("already_refunded_amount_cents")))
-                    c_penalty.metric("系统预计违约金", staff_money(decision.get("penalty_amount_cents")))
-                    c_refundable.metric("系统预计可退", staff_money(decision.get("refundable_amount_cents")))
+                    c_penalty.metric(
+                        "核验违约金" if verification else "系统预计违约金",
+                        staff_money(verification.get("penalty_amount_cents", decision.get("penalty_amount_cents"))),
+                    )
+                    c_refundable.metric(
+                        "核验可退金额" if verification else "系统预计可退",
+                        staff_money(verification.get("refundable_amount_cents", decision.get("refundable_amount_cents"))),
+                    )
                     st.write("系统初判：" + str(decision.get("decision") or "待核验"))
                     st.write("判断依据：" + str(decision.get("reason") or "暂无"))
-                    st.caption("政策版本：" + str(policy_snapshot.get("policy_id") or "缺失") + " / " + str(policy_snapshot.get("version") or "缺失") + "；时区：" + str(policy_snapshot.get("timezone") or "缺失"))
+                    policy_review = decision.get("policy_review") or {}
+                    if policy_review:
+                        st.info(
+                            "订单创建时政策复核："
+                            + str(policy_review.get("conclusion") or policy_review.get("result_summary") or "已核实")
+                            + "；来源凭证：" + str(policy_review.get("source_reference") or "未提供")
+                        )
+                    st.caption("政策版本：" + str(policy_snapshot.get("policy_id") or policy_review.get("policy_id") or "缺失") + " / " + str(policy_snapshot.get("version") or policy_review.get("policy_version") or "缺失") + "；时区：" + str(policy_snapshot.get("timezone") or "缺失"))
                     for window in policy_snapshot.get("windows") or []:
                         st.write("• " + str(window.get("label") or "规则说明缺失"))
                     if verification:
