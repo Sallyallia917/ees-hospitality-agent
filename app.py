@@ -692,7 +692,7 @@ with tab_tickets:
                         refund_evidence_default = {
                             "paid_amount_cents": refund_booking.get("paid_amount_cents", 0),
                             "already_refunded_amount_cents": refund_booking.get("already_refunded_amount_cents", 0),
-                            "refundable_amount_cents": refund_decision.get("refundable_amount_cents") or 0,
+                            "refundable_amount_cents": refund_decision.get("refundable_amount_cents"),
                             "currency": refund_booking.get("currency") or "CNY",
                             "verification_reference": "",
                             "conclusion": "",
@@ -752,7 +752,34 @@ with tab_tickets:
                                     + "。可使用上方按钮重试同步。"
                                 )
                         else:
-                            st.error("任务更新失败：" + updated_task.get("error", "unknown_error"))
+                            task_error = updated_task.get("error", "unknown_error")
+                            if task_error == "refund_evidence_incomplete":
+                                missing_fields = updated_task.get("missing_fields") or []
+                                field_labels = {
+                                    "policy_id": "订单创建时政策编号",
+                                    "policy_version": "政策版本",
+                                    "source_reference": "历史政策来源凭证",
+                                    "conclusion": "政策核验结论",
+                                    "paid_amount_cents": "订单实付金额（分）",
+                                    "already_refunded_amount_cents": "历史已退款金额（分）",
+                                    "refundable_amount_cents": "核验后可退金额（分）",
+                                    "currency": "币种",
+                                    "verification_reference": "支付/退款核验凭证",
+                                }
+                                missing_text = "、".join(
+                                    field_labels.get(field, field) for field in missing_fields
+                                )
+                                st.error("任务未完成：退款结构化证据不完整。尚缺：" + (missing_text or "必填字段"))
+                                st.info("请根据任务说明和订单凭证补齐结构化 JSON；不能用空字符串或仅填写处理摘要代替核验证据。")
+                            elif task_error == "refund_evidence_does_not_match_order_snapshot":
+                                st.error("任务未完成：核验证据中的" + str(updated_task.get("field") or "订单字段") + "与订单快照不一致，请先核对原始凭证。")
+                            elif task_error == "refund_amount_differs_from_policy_calculation":
+                                expected = updated_task.get("expected_refundable_amount_cents")
+                                st.error(f"任务未完成：可退金额与系统政策试算不一致。系统试算为 {expected} 分，请核对政策和订单数据。")
+                            elif task_error == "manual_review_reason_required":
+                                st.error("任务未完成：该订单处于人工复核状态，必须填写人工调整原因。")
+                            else:
+                                st.error("任务更新失败：" + task_error)
                 else:
                     st.caption("该任务已处于终态，不能继续变更。")
 
