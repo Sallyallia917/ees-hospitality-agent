@@ -83,6 +83,23 @@ def test_refund_policy_non_refundable_window():
     assert result["penalty_amount_cents"] == 99000
 
 
+def test_passed_checkin_is_non_refundable_even_when_policy_snapshot_is_missing():
+    result = evaluate_refund(
+        {
+            "booking_id": "DEMO-BOOKING-2001",
+            "booking_status": "confirmed",
+            "check_in": "2026-12-05T15:00:00+08:00",
+        },
+        {},
+        "2026-12-14T09:00:00+08:00",
+        None,
+    )
+    assert result["decision"] == "NON_REFUNDABLE"
+    assert result["reason_code"] == "CHECK_IN_TIME_PASSED"
+    assert result["refundable_amount_cents"] == 0
+    assert result["manual_review_available"] is True
+
+
 def test_missing_order_time_snapshot_requires_manual_review_even_if_current_policy_exists():
     result = evaluate_refund(
         booking("2027-01-10T15:00:00+08:00"),
