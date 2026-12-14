@@ -227,9 +227,19 @@ class ServiceWorkflow:
                 )
                 event_payload = completed_event.get("payload") or {}
                 evidence = event_payload.get("result_evidence") or {}
+                evidence = evidence if isinstance(evidence, dict) else {}
+                verified_amount = evidence.get("refundable_amount_cents")
+                paid_amount = evidence.get("paid_amount_cents")
+                refunded_amount = evidence.get("already_refunded_amount_cents")
+                derived_penalty = (
+                    int(paid_amount) - int(refunded_amount) - int(verified_amount)
+                    if all(value is not None for value in (paid_amount, refunded_amount, verified_amount))
+                    else None
+                )
                 decision_patch = {
                     "staff_verification": {
-                        **(evidence if isinstance(evidence, dict) else {}),
+                        **evidence,
+                        "penalty_amount_cents": derived_penalty,
                         "result_summary": result.get("task", {}).get("result_summary"),
                         "verified_by": actor_id,
                         "verified_at": result.get("task", {}).get("updated_at"),
@@ -326,6 +336,8 @@ class ServiceWorkflow:
                 if ticket["status"] not in {"RESOLVED", "CLOSED"}
                 else "所有服务事项均已完成"
             )
+        elif "OPEN" in statuses and "COMPLETED" in statuses:
+            progress_label = "前一阶段已完成，后续核验任务等待工作人员接单"
         elif "BLOCKED" in statuses:
             progress_label = "服务处理中遇到问题，工作人员正在协调"
         elif "CANCELLED" in statuses:
