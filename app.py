@@ -545,10 +545,19 @@ with tab_tickets:
                         )
                         if updated_task.get("ok"):
                             ticket_sync = updated_task.get("ticket_sync") or {}
-                            if ticket_sync.get("ok", True):
+                            refund_case_sync = updated_task.get("refund_case_sync") or {}
+                            followup_task = updated_task.get("followup_task") or {}
+                            if ticket_sync.get("ok", True) and refund_case_sync.get("ok", True) and followup_task.get("ok", True):
                                 st.session_state.pop("ees_pending_ticket_sync", None)
-                                st.success("员工任务状态已更新，关联工单状态已同步。")
+                                if followup_task.get("task"):
+                                    st.success("政策核验已完成，系统已自动生成下一步财务退款核验任务。")
+                                else:
+                                    st.success("员工任务状态已更新，关联工单与退款记录已同步。")
                                 st.rerun()
+                            if not refund_case_sync.get("ok", True):
+                                st.error("任务已保存，但退款记录同步失败：" + str(refund_case_sync.get("error") or refund_case_sync.get("details")))
+                            if followup_task and not followup_task.get("ok", True):
+                                st.error("政策核验已完成，但后续财务任务创建失败：" + str(followup_task.get("error")))
                             else:
                                 st.session_state.ees_pending_ticket_sync = selected_task["ticket_id"]
                                 st.error(
