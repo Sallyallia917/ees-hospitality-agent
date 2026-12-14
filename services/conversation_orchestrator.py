@@ -27,6 +27,37 @@ class ConversationOrchestrator:
         history = history or []
         context = context if isinstance(context, dict) else {}
         route = route_question(message, context, history)
+        current_operation = context.get("current_operation") or {}
+        operation_stage = current_operation.get("stage")
+        message_text = str(message or "")
+        if (
+            current_operation.get("operation_type") == "cancel_or_refund"
+            and operation_stage in {"awaiting_quote_confirmation", "awaiting_manual_review_choice"}
+        ):
+            manual_markers = ("转人工", "人工复核", "人工核实", "不同意", "不认可", "不接受", "有异议", "申诉", "复核")
+            cancel_markers = ("算了", "不用了", "放弃", "取消申请", "不申请", "不退了")
+            confirm_markers = ("确认", "接受", "同意", "按这个金额")
+            if any(term in message_text for term in manual_markers):
+                route = dict(route)
+                route.update({
+                    "intent": "transaction_request", "sub_intent": "manual_review_request",
+                    "action": "transaction_handoff",
+                    "reason": "退款对话处于用户决策阶段，住客明确要求人工复核。",
+                })
+            elif any(term in message_text for term in cancel_markers):
+                route = dict(route)
+                route.update({
+                    "intent": "transaction_request", "sub_intent": "reject_transaction",
+                    "action": "transaction_handoff",
+                    "reason": "退款对话处于用户决策阶段，住客取消本次申请。",
+                })
+            elif any(term in message_text for term in confirm_markers):
+                route = dict(route)
+                route.update({
+                    "intent": "transaction_request", "sub_intent": "confirm_transaction",
+                    "action": "transaction_confirmation",
+                    "reason": "退款对话处于用户决策阶段，按当前报价处理用户确认。",
+                })
         pending_selection = context.get("pending_action")
         if (
             pending_selection in {
@@ -159,6 +190,10 @@ class ConversationOrchestrator:
             return self._simple(route, "needs_clarification",
                 "当前没有待选择的订单。请先查询您的订单列表。", "select_booking", clarification=True)
         booking_id = route.get("entities", {}).get("booking_id")
+        if not booking_id:
+            booking_match = BOOKING_ID_RE.search(message or "")
+            if booking_match and booking_match.group(0).upper() in ids:
+                booking_id = booking_match.group(0).upper()
         if not booking_id:
             match = re.search(r"(?:第)?([一二三123])", message or "")
             if match:
