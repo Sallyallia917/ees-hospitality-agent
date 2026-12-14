@@ -429,14 +429,28 @@ with tab_tickets:
                 parent_result = st.session_state.ees_ticket_service.get_ticket(
                     selected_task["ticket_id"], staff=True
                 )
-                st.write(selected_task["title"])
+                st.write("**" + selected_task["title"] + "**")
                 st.caption(
+                    f'任务编号：{selected_task["task_id"]} · '
                     f'关联工单：{selected_task["ticket_id"]} · '
                     f'部门：{selected_task["department"]} · '
                     f'优先级：{selected_task["priority"]}'
                 )
+                st.markdown("**任务说明与处理依据**")
+                st.write(selected_task.get("description") or "暂无任务说明")
                 if parent_result.get("ok"):
-                    st.caption("住客请求：" + parent_result["ticket"]["description"])
+                    ticket_status_labels_for_task = {
+                        "SUBMITTED": "已提交，等待接单", "ASSIGNED": "已指派",
+                        "PROCESSING": "处理中", "PENDING_USER": "等待住客补充",
+                        "ESCALATED": "升级协调", "RESOLVED": "已解决",
+                        "CANCELLED": "已取消", "CLOSED": "已关闭",
+                    }
+                    parent_ticket = parent_result["ticket"]
+                    st.caption(
+                        "关联工单状态：" +
+                        ticket_status_labels_for_task.get(parent_ticket["status"], parent_ticket["status"])
+                    )
+                    st.caption("住客请求：" + parent_ticket["description"])
                 task_status_labels = {
                     "OPEN": "待接单", "ACCEPTED": "已接单", "IN_PROGRESS": "处理中",
                     "BLOCKED": "处理受阻", "PENDING_REVIEW": "待复核",
