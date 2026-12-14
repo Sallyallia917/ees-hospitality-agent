@@ -197,7 +197,7 @@ class ConversationOrchestrator:
             begin_operation(context, booking_id, "cancel_or_refund")
             context["current_operation"]["request_text"] = context.get("pending_transaction_request") or message
             context["pending_transaction_request"] = None
-            return self._transaction_prompt(result, route, principal)
+            return self._transaction_prompt(result, route, principal, context)
         if purpose == "select_issue":
             begin_operation(context, booking_id, "booking_issue")
             return self._issue_prompt(result, route)
@@ -330,7 +330,7 @@ class ConversationOrchestrator:
                 for key in ("decision", "refundable_amount_cents", "penalty_amount_cents", "reason_code")
             )
             if quote_changed:
-                return self._transaction_prompt(detail, route, principal)
+                return self._transaction_prompt(detail, route, principal, context)
             if latest_decision.get("decision") not in {"FULL_REFUND", "PARTIAL_REFUND"}:
                 current["stage"] = "awaiting_manual_review_choice"
                 current["refund_quote"] = latest_decision
@@ -461,7 +461,7 @@ class ConversationOrchestrator:
             },
         )
 
-    def _transaction_prompt(self, detail, route, principal):
+    def _transaction_prompt(self, detail, route, principal, context=None):
         booking_id = (detail.get("booking") or {}).get("booking_id")
         refund_detail = self.booking_service.get_my_refund_booking(principal, booking_id)
         booking = dict(detail.get("booking") or {})
@@ -494,6 +494,7 @@ class ConversationOrchestrator:
                 f"预计违约金：{amount(decision.get('penalty_amount_cents'))}；"
                 f"预计可退：{amount(decision.get('refundable_amount_cents'))}。"
             )
+        context = context if isinstance(context, dict) else {}
         current = context.get("current_operation") or {}
         current["refund_quote"] = {
             **decision,
