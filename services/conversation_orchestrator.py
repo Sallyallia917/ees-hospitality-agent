@@ -440,7 +440,7 @@ class ConversationOrchestrator:
         remember_active_booking(context, rows[0]["booking_id"])
         begin_operation(context, rows[0]["booking_id"], "cancel_or_refund")
         context["current_operation"]["request_text"] = message
-        return self._transaction_prompt(detail, route, principal)
+        return self._transaction_prompt(detail, route, principal, context)
 
     def _create_manual_refund_review(self, guest_statement, principal, context, route, current):
         booking_id = current.get("booking_id")
