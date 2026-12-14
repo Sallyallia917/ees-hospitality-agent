@@ -560,7 +560,7 @@ class ConversationOrchestrator:
                 f"订单实付：{amount(booking_snapshot.get('paid_amount_cents'))}；"
                 f"历史已退：{amount(booking_snapshot.get('already_refunded_amount_cents') or 0)}；"
                 f"预计可退：{amount(verification.get('refundable_amount_cents', decision.get('refundable_amount_cents')))}；"
-                f"预计违约金：{amount(decision.get('penalty_amount_cents'))}。"
+                f"预计违约金：{amount(verification.get('penalty_amount_cents', decision.get('penalty_amount_cents')))}。"
             )
             if verification.get("conclusion") or verification.get("result_summary"):
                 lines.append(
