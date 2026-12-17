@@ -489,8 +489,8 @@ def test_privacy_intrusion_and_direct_room_entry_are_safety_incidents():
 
 
 def test_guest_can_withdraw_submitted_cancellation_request_without_changing_booking(tmp_path):
-    tickets = TicketService(tmp_path / "withdraw-cancel.sqlite3")
-    agent = ConversationOrchestrator(BookingService(), tickets)
+    from tests.refund_test_utils import build_refund_enabled_orchestrator
+    agent, tickets, _, _ = build_refund_enabled_orchestrator(tmp_path / "withdraw-cancel.sqlite3")
     context = {}
 
     prompt = agent.handle_booking_query(
@@ -517,8 +517,8 @@ def test_guest_can_withdraw_submitted_cancellation_request_without_changing_book
 
 
 def test_guest_withdrawal_after_assignment_requires_human_review(tmp_path):
-    tickets = TicketService(tmp_path / "withdraw-assigned.sqlite3")
-    agent = ConversationOrchestrator(BookingService(), tickets)
+    from tests.refund_test_utils import build_refund_enabled_orchestrator
+    agent, tickets, _, _ = build_refund_enabled_orchestrator(tmp_path / "withdraw-assigned.sqlite3")
     context = {}
 
     prompt = agent.handle_booking_query("我要取消订单", principal=principal(), context=context)

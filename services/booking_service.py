@@ -97,3 +97,38 @@ class BookingService:
         status = "data_incomplete" if missing else "ok"
         audit_id = self._audit(principal, booking_id, "get_booking_detail", status)
         return {"status": status, **detail, "audit_id": audit_id}
+
+    def get_my_refund_booking(self, principal, booking_id):
+        """Return owner-authorized payment and policy evidence for refund decisions."""
+        if not principal_is_valid(principal):
+            audit_id = self._audit(principal, booking_id, "get_refund_booking", "unauthenticated")
+            return {"status": "unauthenticated", "booking": None, "audit_id": audit_id}
+        try:
+            booking = next((b for b in self.repository.list_bookings()
+                            if b.get("booking_id") == booking_id
+                            and b.get("customer_id") == principal.customer_id), None)
+            if not booking:
+                audit_id = self._audit(principal, booking_id, "get_refund_booking", "not_found_or_forbidden")
+                return {"status": "not_found", "booking": None, "audit_id": audit_id}
+            policy = self.repository.get_policy(booking.get("cancellation_policy_id"))
+        except Exception:
+            audit_id = self._audit(principal, booking_id, "get_refund_booking", "tool_error")
+            return {"status": "tool_error", "booking": None, "audit_id": audit_id}
+        fields = (
+            "booking_id", "booking_status", "check_in", "check_out", "created_at",
+            "cancellation_policy_id", "paid_amount_cents", "currency",
+            "already_refunded_amount_cents", "cancellation_policy_snapshot",
+        )
+        internal_booking = {key: booking.get(key) for key in fields}
+        audit_id = self._audit(principal, booking_id, "get_refund_booking", "ok")
+        return {
+            "status": "ok",
+            "booking": internal_booking,
+            "cancellation_policy": ({
+                key: policy.get(key) for key in (
+                    "policy_id", "version", "timezone", "effective_from", "effective_to", "windows"
+                )
+            } if policy else None),
+            "audit_id": audit_id,
+        }
+

@@ -7,6 +7,7 @@ from services.booking_service import BookingService
 from services.ticket_service import TicketService
 from services.intent_router import route_question
 from services.response_generator import generate_booking_answer, _policy_answer
+from services.refund_policy_evaluator import evaluate_refund
 from services.context_manager import (
     remember_intent, remember_candidates, remember_active_booking,
     begin_operation, complete_operation
@@ -16,15 +17,63 @@ BOOKING_ID_RE = re.compile(r"\bDEMO-BOOKING-\d{4,}\b", re.IGNORECASE)
 ORDINALS = {"一": 1, "二": 2, "三": 3, "1": 1, "2": 2, "3": 3}
 
 class ConversationOrchestrator:
-    def __init__(self, booking_service=None, ticket_service=None, service_workflow=None):
+    def __init__(self, booking_service=None, ticket_service=None, service_workflow=None, refund_workflow=None):
         self.booking_service = booking_service or BookingService()
         self.ticket_service = ticket_service or TicketService(':memory:')
         self.service_workflow = service_workflow
+        self.refund_workflow = refund_workflow
 
     def handle_booking_query(self, message, principal=None, history=None, context=None):
         history = history or []
         context = context if isinstance(context, dict) else {}
         route = route_question(message, context, history)
+        current_operation = context.get("current_operation") or {}
+        operation_stage = current_operation.get("stage")
+        message_text = str(message or "")
+        if (
+            current_operation.get("operation_type") == "cancel_or_refund"
+            and operation_stage in {"awaiting_quote_confirmation", "awaiting_manual_review_choice"}
+        ):
+            manual_markers = ("转人工", "人工复核", "人工核实", "不同意", "不认可", "不接受", "有异议", "申诉", "复核")
+            cancel_markers = ("算了", "不用了", "放弃", "取消申请", "不申请", "不退了")
+            confirm_markers = ("确认", "接受", "同意", "按这个金额")
+            if any(term in message_text for term in manual_markers):
+                route = dict(route)
+                route.update({
+                    "intent": "transaction_request", "sub_intent": "manual_review_request",
+                    "action": "transaction_handoff",
+                    "reason": "退款对话处于用户决策阶段，住客明确要求人工复核。",
+                })
+            elif any(term in message_text for term in cancel_markers):
+                route = dict(route)
+                route.update({
+                    "intent": "transaction_request", "sub_intent": "reject_transaction",
+                    "action": "transaction_handoff",
+                    "reason": "退款对话处于用户决策阶段，住客取消本次申请。",
+                })
+            elif any(term in message_text for term in confirm_markers):
+                route = dict(route)
+                route.update({
+                    "intent": "transaction_request", "sub_intent": "confirm_transaction",
+                    "action": "transaction_confirmation",
+                    "reason": "退款对话处于用户决策阶段，按当前报价处理用户确认。",
+                })
+        pending_selection = context.get("pending_action")
+        if (
+            pending_selection in {
+                "select_transaction", "select_policy", "select_booking",
+                "select_issue", "select_service_ticket",
+            }
+            and route.get("intent") != "safety_incident"
+        ):
+            # Dialogue state is authoritative while the assistant is waiting for
+            # a specific booking choice; do not let a fresh classifier result
+            # divert the user's short selection into generic RAG.
+            route = dict(route)
+            route["intent"] = "booking_selection"
+            route["sub_intent"] = pending_selection
+            route["action"] = "booking_selection"
+            route["reason"] = "当前对话正在等待住客选择已验证的候选订单。"
         if context.get("pending_action") == "clarify_facility_context" and route.get("intent") == "public_knowledge_inquiry":
             context["pending_action"] = None
             context["pending_facility_issue"] = None
@@ -142,6 +191,10 @@ class ConversationOrchestrator:
                 "当前没有待选择的订单。请先查询您的订单列表。", "select_booking", clarification=True)
         booking_id = route.get("entities", {}).get("booking_id")
         if not booking_id:
+            booking_match = BOOKING_ID_RE.search(message or "")
+            if booking_match and booking_match.group(0).upper() in ids:
+                booking_id = booking_match.group(0).upper()
+        if not booking_id:
             match = re.search(r"(?:第)?([一二三123])", message or "")
             if match:
                 index = ORDINALS[match.group(1)] - 1
@@ -179,7 +232,7 @@ class ConversationOrchestrator:
             begin_operation(context, booking_id, "cancel_or_refund")
             context["current_operation"]["request_text"] = context.get("pending_transaction_request") or message
             context["pending_transaction_request"] = None
-            return self._transaction_prompt(result, route)
+            return self._transaction_prompt(result, route, principal, context)
         if purpose == "select_issue":
             begin_operation(context, booking_id, "booking_issue")
             return self._issue_prompt(result, route)
@@ -214,6 +267,45 @@ class ConversationOrchestrator:
         history = history or []
         sub = route.get("sub_intent")
         current = context.get("current_operation") or {}
+        stage = current.get("stage")
+        manual_terms = ("转人工", "人工复核", "人工核实", "不同意", "不认可", "不接受", "有异议", "申诉", "复核")
+        cancel_terms = ("算了", "不用了", "放弃", "取消申请", "不申请", "不退了")
+        wants_manual_review = any(term in str(message) for term in manual_terms)
+        wants_cancel = any(term in str(message) for term in cancel_terms)
+
+        if current.get("operation_type") == "cancel_or_refund" and stage == "awaiting_manual_review_choice":
+            if wants_manual_review:
+                return self._create_manual_refund_review(message, principal, context, route, current)
+            if wants_cancel:
+                completed = complete_operation(context, "cancelled_by_user", user_confirmed=False)
+                return self._simple(route, "cancelled_by_user",
+                    "好的，已停止本次申请，没有创建退款工单或执行任何订单操作。",
+                    "transaction_aborted", data={"operation": completed})
+            return self._simple(route, "manual_review_confirmation_required",
+                "这笔订单当前不符合自助退款条件。若您认为存在特殊情况，可以回复“转人工复核”；如不需要处理，回复“算了”即可。",
+                "manual_review_confirmation", clarification=True)
+
+        if (
+            current.get("operation_type") == "cancel_or_refund"
+            and stage == "awaiting_quote_confirmation"
+            and (wants_manual_review or (sub == "reject_transaction" and not wants_cancel))
+        ):
+            reason = str(message).strip() or "住客未接受系统试算金额，要求人工复核。"
+            return self._create_manual_refund_review(reason, principal, context, route, current)
+
+        if (
+            current.get("operation_type") == "cancel_or_refund"
+            and stage == "awaiting_quote_confirmation"
+            and sub == "reject_transaction"
+            and wants_cancel
+        ):
+            completed = complete_operation(context, "cancelled_by_user", user_confirmed=False)
+            return self._simple(
+                route, "cancelled_by_user",
+                "好的，已停止本次退款申请，没有创建工单或执行任何订单操作。",
+                "transaction_aborted", data={"operation": completed},
+            )
+
         if sub == "clarify_trip_change":
             return self._trip_change_clarification(message, context, route)
         if sub == "booking_change_handoff":
@@ -253,53 +345,82 @@ class ConversationOrchestrator:
                 "暂时无法核验原取消申请，未更改工单状态。请联系工作人员处理。",
                 "withdrawal_failed", needs_human=True,
                 data={"ticket_id": prior["ticket_id"], "error": result.get("error")})
-        if sub == "reject_transaction" and current.get("operation_type") == "cancel_or_refund" and current.get("stage") == "awaiting_confirmation":
+        if sub == "reject_transaction" and current.get("operation_type") == "cancel_or_refund" and stage == "awaiting_confirmation":
             completed = complete_operation(context, "cancelled_by_user", user_confirmed=False)
             return self._simple(route, "cancelled_by_user", "好的，已停止本次取消/退款申请，没有执行任何订单操作。您仍可继续处理其他订单。",
                                 "transaction_aborted", data={"operation": completed})
-        if sub == "confirm_transaction" and current.get("operation_type") == "cancel_or_refund" and current.get("stage") == "awaiting_confirmation":
+        if sub == "confirm_transaction" and current.get("operation_type") == "cancel_or_refund" and stage == "awaiting_quote_confirmation":
             booking_id = current.get("booking_id")
-            detail = self.booking_service.get_my_booking(principal, booking_id)
-            if detail.get("status") not in ("ok", "data_incomplete"):
+            detail = self.booking_service.get_my_refund_booking(principal, booking_id)
+            if detail.get("status") != "ok":
                 return self._simple(route, "ticket_creation_blocked",
                     "暂时无法重新核验这笔订单，因此没有创建退款工单。请稍后重试或联系工作人员。",
                     "ticket_creation_blocked", needs_human=True, data={"booking_id": booking_id})
             booking = detail.get("booking") or {}
             policy = detail.get("cancellation_policy") or {}
             operation_id = current.get("operation_id") or str(uuid.uuid4())
-            ticket_result = self.ticket_service.create_ticket(
+            if self.refund_workflow is None:
+                return self._simple(route, "ticket_creation_blocked",
+                    "退款工作流暂不可用，系统没有创建工单或执行退款。请联系工作人员。",
+                    "refund_workflow_unavailable", needs_human=True,
+                    data={"booking_id": booking_id})
+            from datetime import datetime, timezone
+            requested_at = datetime.now(timezone.utc).isoformat()
+            latest_decision = evaluate_refund(
+                booking=booking,
+                policy=policy,
+                requested_at=requested_at,
+                order_policy_snapshot=booking.get("cancellation_policy_snapshot"),
+            )
+            quoted = current.get("refund_quote") or {}
+            quote_changed = any(
+                latest_decision.get(key) != quoted.get(key)
+                for key in ("decision", "refundable_amount_cents", "penalty_amount_cents", "reason_code")
+            )
+            if quote_changed:
+                return self._transaction_prompt(detail, route, principal, context)
+            if latest_decision.get("decision") not in {"FULL_REFUND", "PARTIAL_REFUND"}:
+                current["stage"] = "awaiting_manual_review_choice"
+                current["refund_quote"] = latest_decision
+                return self._simple(
+                    route, "manual_review_confirmation_required",
+                    "重新核验后发现当前无法按原试算结果直接提交。系统不会创建普通退款任务；如需继续，请回复“转人工复核”。",
+                    "manual_review_confirmation", needs_human=True, clarification=True,
+                    data={"booking_id": booking_id, "refund_decision": latest_decision},
+                )
+            refund_result = self.refund_workflow.submit_refund_request(
                 guest_id=principal.customer_id,
-                booking_id=booking_id,
-                category="REFUND_REQUEST",
-                priority="HIGH",
-                description=f"住客已在 AI 对话中确认申请取消/退款。原始诉求：{current.get('request_text') or message}",
+                booking=booking,
+                policy=policy,
+                requested_at=requested_at,
+                description=f"住客已确认接受系统试算金额并申请退款。原始诉求：{current.get('request_text') or message}",
                 idempotency_key=f"{principal.customer_id}:{operation_id}:refund",
                 operation_id=operation_id,
-                metadata={
-                    "source": "ai_conversation",
-                    "intent": "cancel_or_refund",
-                    "user_confirmed": True,
-                    "booking_snapshot": booking,
-                    "cancellation_policy_snapshot": policy,
-                    "conversation_history": history[-8:],
-                    "operation_id": operation_id,
-                    "requires_human_review": True,
-                    "execution_boundary": "ticket_only_no_refund_execution",
+                conversation_context={
+                    "original_request": current.get("request_text") or "",
+                    "user_confirmation": str(message),
+                    "quoted_decision": quoted,
+                    "confirmed_at": requested_at,
                 },
             )
-            if not ticket_result.get("ok"):
+            if not refund_result.get("ok"):
                 return self._simple(route, "ticket_creation_failed",
-                    "已收到您的确认，但服务工单暂时创建失败；系统没有执行退款。请稍后重试，或联系工作人员。",
-                    "ticket_creation_failed", needs_human=True,
-                    data={"booking_id": booking_id, "error": ticket_result.get("error")})
+                    "已收到您的确认，但退款申请工作流暂时无法完成；系统没有执行退款。请联系工作人员核验。",
+                    "refund_workflow_failed", needs_human=True,
+                    data={"booking_id": booking_id, "error": refund_result.get("error"),
+                          "details": refund_result.get("details")})
+            ticket = refund_result["ticket"]
+            refund_case = refund_result["refund_case"]
+            refund_decision = refund_result["decision"]
             completed = complete_operation(
                 context, "ticket_created", user_confirmed=True,
-                ticket_id=ticket_result["ticket"]["ticket_id"]
+                ticket_id=ticket["ticket_id"]
             )
             return self._simple(route, "ticket_created",
-                f"已为订单 {booking_id} 自动创建退款申请工单，工单编号 {ticket_result['ticket']['ticket_id']}。工作人员将核验订单渠道、取消政策及退款资格；当前仅提交申请，尚未执行取消或退款。",
+                f"已为订单 {booking_id} 创建退款申请工单，编号 {ticket['ticket_id']}。您已确认接受预计可退金额 {int(refund_decision.get('refundable_amount_cents') or 0) / 100:.2f} {refund_decision.get('currency') or booking.get('currency') or 'CNY'}。后台将核验订单与支付凭证；当前尚未执行真实退款。",
                 "automatic_ticket_created", needs_human=True,
-                data={"booking_id": booking_id, "ticket": ticket_result["ticket"],
+                data={"booking_id": booking_id, "ticket": ticket, "refund_case": refund_case,
+                      "decision": refund_decision, "tasks": refund_result.get("tasks", []),
                       "operation": completed})
         # New transaction requests must not inherit a previous operation's booking.
         result = self.booking_service.search_my_bookings(principal, limit=3)
@@ -319,17 +440,150 @@ class ConversationOrchestrator:
         remember_active_booking(context, rows[0]["booking_id"])
         begin_operation(context, rows[0]["booking_id"], "cancel_or_refund")
         context["current_operation"]["request_text"] = message
-        return self._transaction_prompt(detail, route)
+        return self._transaction_prompt(detail, route, principal, context)
 
-    def _transaction_prompt(self, detail, route):
-        b = detail.get("booking") or {}
+    def _create_manual_refund_review(self, guest_statement, principal, context, route, current):
+        booking_id = current.get("booking_id")
+        detail = self.booking_service.get_my_refund_booking(principal, booking_id)
+        if detail.get("status") != "ok":
+            return self._simple(
+                route, "manual_review_handoff_failed",
+                "暂时无法重新读取订单资料，因此未创建人工复核工单。请稍后重试或联系工作人员。",
+                "manual_review_handoff_failed", needs_human=True,
+                data={"booking_id": booking_id},
+            )
+        if self.refund_workflow is None:
+            return self._simple(
+                route, "manual_review_handoff_failed",
+                "人工复核工作流暂不可用，系统没有创建工单。请联系工作人员。",
+                "manual_review_handoff_failed", needs_human=True,
+                data={"booking_id": booking_id},
+            )
+        from datetime import datetime, timezone
+        operation_id = current.get("operation_id") or str(uuid.uuid4())
+        quote = current.get("refund_quote") or {}
+        booking = detail.get("booking") or {}
         policy = detail.get("cancellation_policy") or {}
+        result = self.refund_workflow.submit_refund_request(
+            guest_id=principal.customer_id,
+            booking=booking,
+            policy=policy,
+            requested_at=datetime.now(timezone.utc).isoformat(),
+            description=(
+                f"住客申请取消/退款。原始诉求：{current.get('request_text') or ''}。"
+                f"系统试算：{quote.get('decision')}，预计可退金额：{quote.get('refundable_amount_cents')} 分。"
+                f"住客意见：{guest_statement}"
+            ),
+            idempotency_key=f"{principal.customer_id}:{operation_id}:manual-review",
+            operation_id=operation_id,
+            manual_review_reason=str(guest_statement),
+            conversation_context={
+                "original_request": current.get("request_text") or "",
+                "user_statement": str(guest_statement),
+                "quoted_decision": quote,
+                "handoff_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+        if not result.get("ok"):
+            return self._simple(
+                route, "manual_review_handoff_failed",
+                "暂时未能创建人工复核工单，系统没有执行退款。请联系工作人员并提供订单编号。",
+                "manual_review_handoff_failed", needs_human=True,
+                data={"booking_id": booking_id, "error": result.get("error")},
+            )
+        ticket = result["ticket"]
+        completed = complete_operation(
+            context, "manual_review_created", user_confirmed=True,
+            ticket_id=ticket["ticket_id"], guest_statement=str(guest_statement),
+        )
+        return self._simple(
+            route, "manual_review_created",
+            f"已为您转交人工复核，工单编号 {ticket['ticket_id']}。我已将原始诉求、系统试算结果及您的意见一并记录。工作人员会核对订单政策和支付信息；当前没有执行取消或退款。",
+            "manual_refund_review_created", needs_human=True,
+            data={
+                "booking_id": booking_id, "ticket": ticket,
+                "refund_case": result.get("refund_case"),
+                "tasks": result.get("tasks") or [],
+                "decision": result.get("decision"),
+                "operation": completed,
+            },
+        )
+
+    def _transaction_prompt(self, detail, route, principal, context=None):
+        booking_id = (detail.get("booking") or {}).get("booking_id")
+        refund_detail = self.booking_service.get_my_refund_booking(principal, booking_id)
+        booking = dict(detail.get("booking") or {})
+        booking.update(refund_detail.get("booking") or {})
+        policy = refund_detail.get("cancellation_policy") or detail.get("cancellation_policy") or {}
         windows = policy.get("windows") or []
         policy_text = "；".join(str(item.get("label") or "") for item in windows if item.get("label"))
-        policy_summary = (f"订单绑定的取消政策：{policy_text}。" if policy_text else "暂未取得完整的订单取消政策，退款资格和金额需要工作人员核验。")
-        return self._simple(route, "awaiting_confirmation",
-            f"我核对到订单：{b.get('room_type') or '房型未记录'}，入住 {str(b.get('check_in') or '日期未记录')[:10]}，订单号 {b.get('booking_id')}。{policy_summary}请确认是否为这笔订单提交退款申请工单？回复“确认退款”或“算了”。确认后系统会自动创建工单交由人工审核，但不会直接取消订单或执行退款。",
-            "confirm_transaction", clarification=True, data={"booking": b, "cancellation_policy": policy}, audit_id=detail.get("audit_id"))
+        policy_summary = (f"订单绑定的取消政策：{policy_text}。" if policy_text else "暂未取得完整的订单创建时取消政策。")
+        from datetime import datetime, timezone
+        decision = evaluate_refund(
+            booking=booking,
+            policy=policy,
+            requested_at=datetime.now(timezone.utc).isoformat(),
+            order_policy_snapshot=booking.get("cancellation_policy_snapshot"),
+        ) if refund_detail.get("status") == "ok" else {
+            "decision": "MANUAL_REVIEW",
+            "reason": "暂时无法读取订单支付或政策证据，需工作人员核验。",
+            "refundable_amount_cents": None,
+            "penalty_amount_cents": None,
+        }
+        currency = booking.get("currency") or "CNY"
+        def amount(cents):
+            return "待人工核验" if cents is None else f"{int(cents) / 100:.2f} {currency}"
+        if decision.get("decision") == "MANUAL_REVIEW":
+            estimate = "退款资格及金额：暂不能可靠计算，需工作人员核验。"
+        else:
+            estimate = (
+                f"订单实付：{amount(booking.get('paid_amount_cents'))}；"
+                f"历史已退：{amount(booking.get('already_refunded_amount_cents') or 0)}；"
+                f"预计违约金：{amount(decision.get('penalty_amount_cents'))}；"
+                f"预计可退：{amount(decision.get('refundable_amount_cents'))}。"
+            )
+        context = context if isinstance(context, dict) else {}
+        current = context.get("current_operation") or {}
+        current["refund_quote"] = {
+            **decision,
+            "requested_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if decision.get("decision") == "NON_REFUNDABLE":
+            current["stage"] = "awaiting_manual_review_choice"
+            answer = (
+                f"我核对到订单 {booking_id}，入住日期为 {str(booking.get('check_in') or '日期未记录')[:10]}。"
+                f"{decision.get('reason') or '该订单当前不符合自助退款条件。'}"
+                "因此不会创建普通退款申请，也不会生成退款执行任务。"
+                "如果您认为存在特殊情况或订单信息有误，可以回复“转人工复核”；"
+                "如果不需要继续处理，回复“算了”即可。"
+            )
+            status = "not_eligible"
+        elif decision.get("decision") == "MANUAL_REVIEW":
+            current["stage"] = "awaiting_manual_review_choice"
+            answer = (
+                f"我核对到订单 {booking_id}，但目前缺少可靠的历史政策或支付依据，无法准确计算可退金额。"
+                f"{decision.get('reason') or ''}"
+                "为避免给您错误承诺，我不会直接创建退款任务。"
+                "如果您希望工作人员进一步核实，请回复“转人工复核”；如不需要，请回复“算了”。"
+            )
+            status = "manual_review_confirmation_required"
+        else:
+            current["stage"] = "awaiting_quote_confirmation"
+            answer = (
+                f"我核对到订单：{booking.get('room_type') or '房型未记录'}，入住 "
+                f"{str(booking.get('check_in') or '日期未记录')[:10]}，订单号 {booking_id}。"
+                f"{policy_summary}{estimate}"
+                f"系统初步判断：{decision.get('decision')}。{decision.get('reason') or ''}"
+                "请您确认是否接受上述退款金额：回复“确认申请”后，系统才创建后台退款核验任务；"
+                "如果不认可金额或规则，可回复“转人工复核”；如果不再申请，回复“算了”。"
+            )
+            status = "awaiting_confirmation"
+        return self._simple(
+            route, status, answer, "confirm_transaction",
+            clarification=True,
+            data={"booking": booking, "cancellation_policy": policy, "refund_decision": decision},
+            audit_id=refund_detail.get("audit_id") or detail.get("audit_id"),
+        )
 
     def _booking_issue(self, message, principal, context, route):
         current = context.get("current_operation") or {}
@@ -468,6 +722,63 @@ class ConversationOrchestrator:
                 f"{item['ticket_id']}｜订单 {item.get('booking_id') or '未关联订单'}｜"
                 f"{item.get('issue_type') or item.get('category')}｜{status}"
             )
+        for item in rows:
+            if item.get("issue_type") != "CANCELLATION_REFUND":
+                continue
+            case_service = getattr(self.refund_workflow, "refund_case_service", None)
+            refund_case = case_service.get_by_ticket(item["ticket_id"]) if case_service else None
+            if not refund_case:
+                lines.append(f"{item['ticket_id']}｜退款资格与金额尚未生成可核验记录，请由工作人员核查。")
+                continue
+            decision = refund_case.get("decision") or {}
+            verification = decision.get("staff_verification") or {}
+            currency = verification.get("currency") or decision.get("currency") or "CNY"
+            def amount(cents):
+                return "待核验" if cents is None else f"{int(cents) / 100:.2f} {currency}"
+            refund_status_labels = {
+                "POLICY_REVIEW_REQUIRED": "待核验订单创建时政策",
+                "PENDING_VERIFICATION": "待核验退款资格与金额",
+                "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION": "核验完成，待人工最终确认",
+                "APPROVED_FOR_MANUAL_REFUND": "已批准，待人工登记退款",
+                "REFUND_RECORDED": "已登记退款",
+                "MANUAL_REVIEW": "转人工复核",
+                "REJECTED": "申请未通过",
+            }
+            decision_labels = {
+                "FULL_REFUND": "符合全额退款条件",
+                "PARTIAL_REFUND": "符合部分退款条件",
+                "NON_REFUNDABLE": "按订单规则不可退款",
+                "MANUAL_REVIEW": "暂不能自动判断，需人工核验",
+            }
+            booking_snapshot = refund_case.get("booking_snapshot") or {}
+            lines.append(
+                f"{item['ticket_id']}｜退款处理：{refund_status_labels.get(refund_case.get('refund_status'), refund_case.get('refund_status'))}；"
+                f"系统初判：{decision_labels.get(decision.get('decision'), decision.get('decision') or '待核验')}；"
+                f"订单实付：{amount(booking_snapshot.get('paid_amount_cents'))}；"
+                f"历史已退：{amount(booking_snapshot.get('already_refunded_amount_cents') or 0)}；"
+                f"预计可退：{amount(verification.get('refundable_amount_cents', decision.get('refundable_amount_cents')))}；"
+                f"预计违约金：{amount(verification.get('penalty_amount_cents', decision.get('penalty_amount_cents')))}。"
+            )
+            policy_review = decision.get("policy_review") or {}
+            if policy_review.get("conclusion") or policy_review.get("result_summary"):
+                lines.append(
+                    "订单创建时政策复核结果：" +
+                    str(policy_review.get("conclusion") or policy_review.get("result_summary"))
+                    + "；来源凭证：" + str(policy_review.get("source_reference") or "未提供")
+                )
+            if verification.get("conclusion") or verification.get("result_summary"):
+                lines.append(
+                    "工作人员核验结果：" +
+                    str(verification.get("conclusion") or verification.get("result_summary"))
+                )
+            refund_record = decision.get("refund_record") or {}
+            if refund_case.get("refund_status") == "REFUND_RECORDED":
+                lines.append(
+                    f"退款已登记：{amount(refund_record.get('amount_cents'))}；"
+                    f"凭证编号：{refund_record.get('reference') or '未提供'}。"
+                )
+            if refund_case.get("refund_status") != "REFUND_RECORDED":
+                lines.append("说明：当前记录不代表退款已到账，实际退款仍需人工确认并登记。")
         lines.append("以上为当前演示工单记录；系统不会据此推断现场人员已完成服务。")
         return self._simple(
             route, "active_tickets_found", "\\n".join(lines),

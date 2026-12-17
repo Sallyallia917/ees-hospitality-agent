@@ -145,3 +145,35 @@
 ---
 
 **代码核对结论**：当前项目有可复用的订单政策查询、退款申请工单快照、Ticket/Task 持久化和通用任务状态联动；但缺少可证明的下单时政策快照、退款金额数据、退款规则 evaluator、RefundCase/RefundEvent、退款专用任务证据校验，以及退款工作流入口接通。应先补齐这些边界，再开始业务代码实现。
+
+---
+
+## 8. Implementation update — 2026-12-13
+
+The initial 2.0.3 implementation has now been integrated on
+`feat/ees-2-0-3-refund-workflow`.
+
+### Implemented
+
+- `RefundPolicyEvaluator`: deterministic eligibility calculation based on the immutable order-time policy snapshot. Missing snapshots, invalid policy windows, invalid timezones, unsupported order states, and invalid refund history fail closed to `MANUAL_REVIEW`.
+- `RefundCaseService`: SQLite persistence for RefundCase and append-only RefundEvent, including guarded case-status transitions.
+- `RefundWorkflow`: creates the refund Ticket, RefundCase, and first conditional Task. It rejects reusing an unrelated existing Ticket for a refund case.
+- Conversation and app wiring: the Streamlit app injects the refund workflow and all services share the same configured SQLite database.
+- Data boundary: ordinary guest booking details no longer return payment amount, historical refund amount, order-time policy snapshot, or synthetic-payment marker. A separate owner-authorized lookup supplies these fields to the refund workflow.
+- Task evidence: `REFUND_POLICY_REVIEW` and `REFUND_VERIFICATION` tasks cannot be completed without their required structured evidence. Refund amount evidence is checked against the paid and already-refunded balance.
+- Status projection: completion of a refund verification task moves RefundCase to `VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION`; the Ticket remains non-terminal until staff confirms the service outcome.
+
+### Validation
+
+- Focused TaskService suite: 27 passed.
+- Full pytest suite: 210 passed.
+- MVP 1.2 workflow: passed, including unit tests, RAG evaluation, MVP 1.1 routing regression, and MVP 1.2 hybrid routing evaluation.
+
+### Remaining scope boundaries
+
+- Payment and booking data are synthetic demonstration data.
+- No payment gateway, PMS, or OTA is connected.
+- No automatic payment execution or money movement is performed.
+- Manual confirmation remains required after staff verification.
+- The branch is available as a draft pull request against the 2.0.2 baseline; it has not been merged.
+
