@@ -83,7 +83,7 @@ def test_refund_policy_non_refundable_window():
     assert result["penalty_amount_cents"] == 99000
 
 
-def test_passed_checkin_is_non_refundable_even_when_policy_snapshot_is_missing():
+def test_missing_order_policy_snapshot_requires_manual_review_after_checkin():
     result = evaluate_refund(
         {
             "booking_id": "DEMO-BOOKING-2001",
@@ -94,10 +94,32 @@ def test_passed_checkin_is_non_refundable_even_when_policy_snapshot_is_missing()
         "2026-12-14T09:00:00+08:00",
         None,
     )
-    assert result["decision"] == "NON_REFUNDABLE"
-    assert result["reason_code"] == "CHECK_IN_TIME_PASSED"
-    assert result["refundable_amount_cents"] == 0
-    assert result["manual_review_available"] is True
+    assert result["decision"] == "MANUAL_REVIEW"
+    assert result["reason_code"] == "ORDER_POLICY_SNAPSHOT_MISSING"
+    assert result["refundable_amount_cents"] is None
+
+
+def test_passed_checkin_eligibility_is_determined_by_historical_policy():
+    post_checkin_policy = {
+        **POLICY,
+        "windows": [{
+            "min_hours_before_checkin_exclusive": None,
+            "max_hours_before_checkin_inclusive": None,
+            "fee_type": "none",
+            "fee_rate": 0,
+            "label": "订单历史政策允许入住后全额退款",
+        }],
+    }
+    result = evaluate_refund(
+        booking("2026-12-05T15:00:00+08:00", paid=50000),
+        post_checkin_policy,
+        "2026-12-14T09:00:00+08:00",
+        post_checkin_policy,
+    )
+    assert result["decision"] == "FULL_REFUND"
+    assert result["refundable_amount_cents"] == 50000
+    assert result["penalty_amount_cents"] == 0
+    assert result["policy_source"] == "ORDER_TIME_SNAPSHOT"
 
 
 def test_missing_order_time_snapshot_requires_manual_review_even_if_current_policy_exists():

@@ -14,7 +14,7 @@ The four decision outcomes are distinct:
 - `NON_REFUNDABLE`: no self-service refund amount is available; do not create a normal refund task.
 - `MANUAL_REVIEW`: the system cannot safely determine eligibility/amount; ask the guest whether they want human review before creating a case.
 
-A booking whose check-in time has passed is `NON_REFUNDABLE` under this demo business rule, even if its historical policy/payment snapshot is missing. This temporal guard must run before the historical policy snapshot requirement. If the guest disputes the result, the guest may explicitly authorize a human review.
+**Superseded in EES 2.0.4:** a passed check-in time does not independently determine refund eligibility. The evaluator must first validate the immutable booking-time policy snapshot and then apply its applicable time window, including any post-check-in rule. If the snapshot is missing, conflicting or unverifiable, the result is `MANUAL_REVIEW`; the system must not infer `NON_REFUNDABLE` from elapsed time.
 
 ## 2. Source of truth
 
