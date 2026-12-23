@@ -8,6 +8,7 @@ from services.ticket_service import TicketService
 from services.intent_router import route_question
 from services.response_generator import generate_booking_answer, _policy_answer
 from services.refund_policy_evaluator import evaluate_refund
+from services.refund_conversation_handler import RefundConversationHandler
 from services.context_manager import (
     remember_intent, remember_candidates, remember_active_booking,
     begin_operation, complete_operation
@@ -17,16 +18,26 @@ BOOKING_ID_RE = re.compile(r"\bDEMO-BOOKING-\d{4,}\b", re.IGNORECASE)
 ORDINALS = {"一": 1, "二": 2, "三": 3, "1": 1, "2": 2, "3": 3}
 
 class ConversationOrchestrator:
-    def __init__(self, booking_service=None, ticket_service=None, service_workflow=None, refund_workflow=None):
+    def __init__(self, booking_service=None, ticket_service=None, service_workflow=None, refund_workflow=None, refund_followup_handler=None):
         self.booking_service = booking_service or BookingService()
         self.ticket_service = ticket_service or TicketService(':memory:')
         self.service_workflow = service_workflow
         self.refund_workflow = refund_workflow
+        self.refund_followup_handler = refund_followup_handler
 
     def handle_booking_query(self, message, principal=None, history=None, context=None):
         history = history or []
         context = context if isinstance(context, dict) else {}
         route = route_question(message, context, history)
+        if self.refund_followup_handler is not None and route.get("action") != "safety_guidance":
+            followup = self.refund_followup_handler.handle(message, principal, context)
+            if followup is not None:
+                return self._simple(
+                    route, followup["status"], followup["answer"], followup["action"],
+                    needs_human=followup.get("needs_human", True),
+                    clarification=followup.get("clarification", False),
+                    data=followup.get("data") or {},
+                )
         current_operation = context.get("current_operation") or {}
         operation_stage = current_operation.get("stage")
         message_text = str(message or "")
@@ -411,6 +422,8 @@ class ConversationOrchestrator:
                           "details": refund_result.get("details")})
             ticket = refund_result["ticket"]
             refund_case = refund_result["refund_case"]
+            context["active_refund_case_id"] = refund_case["refund_case_id"]
+            context["active_refund_ticket_id"] = ticket["ticket_id"]
             refund_decision = refund_result["decision"]
             completed = complete_operation(
                 context, "ticket_created", user_confirmed=True,
@@ -492,6 +505,10 @@ class ConversationOrchestrator:
                 data={"booking_id": booking_id, "error": result.get("error")},
             )
         ticket = result["ticket"]
+        refund_case = result.get("refund_case") or {}
+        if refund_case.get("refund_case_id"):
+            context["active_refund_case_id"] = refund_case["refund_case_id"]
+            context["active_refund_ticket_id"] = ticket["ticket_id"]
         completed = complete_operation(
             context, "manual_review_created", user_confirmed=True,
             ticket_id=ticket["ticket_id"], guest_statement=str(guest_statement),
