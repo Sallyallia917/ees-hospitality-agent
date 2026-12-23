@@ -31,6 +31,9 @@
 - 验收：同样的过入住时间订单，分别用不同历史政策快照测试；结果必须由历史政策决定，不能由固定时间保护规则覆盖。
 
 #### G-02 RefundCase 与 Ticket 一对一，无法承载再次申请
+- 2.0.4 初步实现：RefundCase 新增 application_no、parent_refund_case_id、idempotency_key；同一 Ticket 可在前案终结后创建新申请，活动申请阻止并发新申请；get_by_ticket 返回最新申请，list_by_ticket 返回完整历史。
+- 新增显式 SQLite 迁移脚本，备份后重建 refund_cases，保留 RefundCase/RefundEvent 记录并执行外键核验。旧数据库必须先运行迁移，服务不会静默改写旧表。
+- 当前仍待完成：Task.refund_case_id 结构化关联与跨申请服务时间线。
 - 证据：`refund_case_service.py` 的 refund_cases.ticket_id 定义为 UNIQUE；`ticket_service.py` 对 booking_id + issue_type 做永久 canonical 去重；`refund_workflow.py` 每次提交先复用 Ticket，再按 ticket_id 取已有 RefundCase。
 - 风险：同一订单同类问题再次申请可能返回旧 RefundCase/旧 Task，不能独立记录新申请、再次人工复核和累计金额。
 - 改造：保留 Booking+issue_type 的 canonical Ticket；移除 RefundCase.ticket_id UNIQUE；新增申请级 idempotency_key/application_no/parent_refund_case_id；每次新申请创建新 RefundCase 并关联既有 Ticket；同一未结束申请重放返回原记录。
