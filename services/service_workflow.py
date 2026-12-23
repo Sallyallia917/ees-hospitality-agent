@@ -163,10 +163,17 @@ class ServiceWorkflow:
             return {"ok": False, "error": "not_found"}
 
         if new_status == "COMPLETED" and task.get("task_type") == "REFUND_VERIFICATION":
-            refund_case = (
-                self.refund_case_service.get_by_ticket(task["ticket_id"])
-                if self.refund_case_service is not None else None
-            )
+            refund_case = None
+            if self.refund_case_service is not None:
+                refund_case = (
+                    next(
+                        (item for item in self.refund_case_service.list_by_ticket(task["ticket_id"])
+                         if item["refund_case_id"] == task["refund_case_id"]),
+                        None,
+                    )
+                    if task.get("refund_case_id")
+                    else self.refund_case_service.get_by_ticket(task["ticket_id"])
+                )
             if refund_case is None:
                 return {"ok": False, "error": "refund_case_not_found"}
             evidence = result_evidence if isinstance(result_evidence, dict) else {}
@@ -213,7 +220,15 @@ class ServiceWorkflow:
             and updated_task.get("task_type") in {"REFUND_POLICY_REVIEW", "REFUND_VERIFICATION"}
             and self.refund_case_service is not None
         ):
-            refund_case = self.refund_case_service.get_by_ticket(task["ticket_id"])
+            refund_case = (
+                next(
+                    (item for item in self.refund_case_service.list_by_ticket(task["ticket_id"])
+                     if item["refund_case_id"] == updated_task.get("refund_case_id")),
+                    None,
+                )
+                if updated_task.get("refund_case_id")
+                else self.refund_case_service.get_by_ticket(task["ticket_id"])
+            )
             if refund_case:
                 target_case_status = (
                     "PENDING_VERIFICATION"
@@ -275,7 +290,8 @@ class ServiceWorkflow:
                             "若仍无法确认，填写人工复核原因，不得猜测金额。"
                         ),
                         priority="HIGH",
-                        idempotency_key=f"refund:{task['ticket_id']}:verification-after-policy-review",
+                        idempotency_key=f"refund:{refund_case['refund_case_id']}:verification-after-policy-review",
+                        refund_case_id=refund_case["refund_case_id"],
                         actor_id=actor_id,
                         actor_role=actor_role,
                     )
