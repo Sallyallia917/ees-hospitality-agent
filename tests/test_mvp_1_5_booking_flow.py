@@ -172,10 +172,10 @@ def test_guest_can_explicitly_handoff_non_refundable_case_for_manual_review(tmp_
     assert "转人工复核" in case["decision"]["manual_review_reason"]
 
 
-def test_guest_rejecting_partial_refund_quote_is_handed_to_manual_review(tmp_path):
+def test_guest_can_handoff_policy_non_refundable_result_for_manual_review(tmp_path):
     from tests.refund_test_utils import build_refund_enabled_orchestrator
 
-    agent, tickets, tasks, _ = build_refund_enabled_orchestrator(tmp_path / "quote-dispute.sqlite3")
+    agent, tickets, tasks, cases = build_refund_enabled_orchestrator(tmp_path / "quote-dispute.sqlite3")
     context = {}
     first = agent.handle_booking_query(
         "我要申请退款", principal=principal("CUST-001"), context=context,
@@ -185,15 +185,16 @@ def test_guest_rejecting_partial_refund_quote_is_handed_to_manual_review(tmp_pat
         "第二笔", principal=principal("CUST-001"),
         history=[{"intent": "transaction_request"}], context=context,
     )
-    assert selected["status"] == "awaiting_confirmation", selected.get("data")
-    assert selected["data"]["refund_decision"]["decision"] == "PARTIAL_REFUND"
-    assert selected["data"]["refund_decision"]["refundable_amount_cents"] == 140000
+    assert selected["status"] == "not_eligible", selected.get("data")
+    assert selected["data"]["refund_decision"]["decision"] == "NON_REFUNDABLE"
+    assert selected["data"]["refund_decision"]["policy_source"] == "ORDER_TIME_SNAPSHOT"
 
     handoff = agent.handle_booking_query(
-        "我不接受这个退款金额，转人工处理",
+        "我认为有特殊情况，转人工处理",
         principal=principal("CUST-001"),
         history=[{"intent": "transaction_request"}], context=context,
     )
     assert handoff["status"] == "manual_review_created"
     assert len(tickets.list_tickets(guest_id="CUST-001")) == 1
     assert tasks.list_tasks()[0]["task_type"] == "REFUND_POLICY_REVIEW"
+    assert cases.get_by_ticket(handoff["data"]["ticket"]["ticket_id"])["decision"]["reason_code"] == "GUEST_REQUESTED_MANUAL_REVIEW"
