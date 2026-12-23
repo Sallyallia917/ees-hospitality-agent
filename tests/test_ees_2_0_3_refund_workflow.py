@@ -542,3 +542,100 @@ def test_new_refund_application_is_blocked_while_previous_case_is_active(tmp_pat
     assert result["error"] == "active_refund_case_exists"
     assert result["active_refund_case_id"] == first_case["refund_case_id"]
     assert len(cases.list_by_ticket(ticket_id)) == 1
+
+
+
+def test_refund_workflow_creates_sequential_cases_and_case_linked_tasks(tmp_path):
+    from services.refund_workflow import RefundWorkflow
+
+    db = tmp_path / "refund-sequential-workflow.sqlite3"
+    tickets = TicketService(db)
+    tasks = TaskService(db)
+    cases = RefundCaseService(db)
+    workflow = RefundWorkflow(tickets, tasks, cases)
+    order_policy = {
+        **POLICY,
+        "windows": [{
+            "min_hours_before_checkin_exclusive": 168,
+            "max_hours_before_checkin_inclusive": None,
+            "fee_type": "none",
+            "fee_rate": 0,
+            "label": "免费取消",
+        }],
+    }
+    order = {
+        **booking("2027-02-10T15:00:00+08:00"),
+        "booking_id": "BOOK-SEQUENTIAL-1",
+        "cancellation_policy_snapshot": order_policy,
+    }
+
+    first = workflow.submit_refund_request(
+        "guest-sequential", order, order_policy,
+        "2026-12-23T10:00:00+08:00", "第一次申请退款",
+        "sequential-request-1",
+    )
+    assert first["ok"] is True
+    first_case = first["refund_case"]
+    first_task = first["tasks"][0]
+    assert first_case["application_no"] == 1
+    assert first_task["refund_case_id"] == first_case["refund_case_id"]
+
+    rejected = cases.update_status(
+        first_case["refund_case_id"], "REJECTED", "staff-1", "首次申请经人工复核拒绝"
+    )
+    assert rejected["ok"] is True
+
+    second = workflow.submit_refund_request(
+        "guest-sequential", order, order_policy,
+        "2026-12-23T10:05:00+08:00", "补充事实后再次申请退款",
+        "sequential-request-2",
+    )
+    assert second["ok"] is True
+    second_case = second["refund_case"]
+    second_task = second["tasks"][0]
+    assert second["ticket"]["ticket_id"] == first["ticket"]["ticket_id"]
+    assert second_case["application_no"] == 2
+    assert second_case["parent_refund_case_id"] == first_case["refund_case_id"]
+    assert second_task["refund_case_id"] == second_case["refund_case_id"]
+    assert second_task["task_id"] != first_task["task_id"]
+    assert cases.list_by_ticket(first["ticket"]["ticket_id"]) == [first_case, second_case]
+
+    replay = workflow.submit_refund_request(
+        "guest-sequential", order, order_policy,
+        "2026-12-23T10:05:00+08:00", "补充事实后再次申请退款",
+        "sequential-request-2",
+    )
+    assert replay["ok"] is True
+    assert replay["refund_case"]["refund_case_id"] == second_case["refund_case_id"]
+    assert replay["task_created"] is False
+    assert len(cases.list_by_ticket(first["ticket"]["ticket_id"])) == 2
+    assert len(tasks.list_tasks(ticket_id=first["ticket"]["ticket_id"])) == 2
+
+
+def test_task_refund_case_link_validates_ticket_ownership_and_keeps_generic_tasks_nullable(tmp_path):
+    tickets, tasks, cases, ticket_id, case, _ = _refund_services(tmp_path)
+    generic = tasks.create_task(
+        ticket_id=ticket_id, task_type="OTHER", department="FRONT_DESK",
+        title="普通服务任务", idempotency_key="generic-task-no-refund-case",
+    )
+    linked = tasks.create_task(
+        ticket_id=ticket_id, task_type="REFUND_VERIFICATION", department="FINANCE",
+        title="退款核验任务", idempotency_key="linked-refund-task",
+        refund_case_id=case["refund_case_id"],
+    )
+    assert generic["ok"] is True and generic["task"]["refund_case_id"] is None
+    assert linked["ok"] is True
+    assert linked["task"]["refund_case_id"] == case["refund_case_id"]
+    assert tasks.list_tasks(refund_case_id=case["refund_case_id"])[0]["task_id"] == linked["task"]["task_id"]
+
+    other_ticket = tickets.create_ticket(
+        "guest-1", "另一订单问题", category="OTHER", booking_id="BOOK-OTHER-1",
+        idempotency_key="other-ticket-for-refund-link",
+    )["ticket"]
+    mismatch = tasks.create_task(
+        ticket_id=other_ticket["ticket_id"], task_type="REFUND_VERIFICATION",
+        department="FINANCE", title="错误关联", idempotency_key="wrong-refund-case-link",
+        refund_case_id=case["refund_case_id"],
+    )
+    assert mismatch["ok"] is False
+    assert mismatch["error"] == "refund_case_ticket_mismatch"
