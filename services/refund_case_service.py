@@ -65,6 +65,16 @@ class RefundCaseService:
                 FOREIGN KEY(ticket_id) REFERENCES tickets(ticket_id) ON DELETE RESTRICT,
                 FOREIGN KEY(parent_refund_case_id) REFERENCES refund_cases(refund_case_id) ON DELETE RESTRICT
             )""")
+            required_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(refund_cases)").fetchall()
+            }
+            required_v2_columns = {"application_no", "parent_refund_case_id", "idempotency_key"}
+            if not required_v2_columns.issubset(required_columns):
+                raise RuntimeError(
+                    "refund_cases_schema_v2_required: back up the database and run "
+                    "python scripts/migrate_refund_case_multi_application_2026_12.py "
+                    "--db data/tickets.sqlite3 before starting EES 2.0.4"
+                )
             conn.execute("""CREATE INDEX IF NOT EXISTS idx_refund_cases_ticket_application
                 ON refund_cases(ticket_id, application_no)""")
             conn.execute("""CREATE TABLE IF NOT EXISTS refund_events (
