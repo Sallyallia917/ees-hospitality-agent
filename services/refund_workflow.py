@@ -157,6 +157,7 @@ class RefundWorkflow:
             ),
             priority="HIGH",
             idempotency_key=f"refund:{case['refund_case_id']}:initial",
+            refund_case_id=case["refund_case_id"],
             actor_id="refund-workflow",
             actor_role="SYSTEM",
         )
