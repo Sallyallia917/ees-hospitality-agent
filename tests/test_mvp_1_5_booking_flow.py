@@ -124,25 +124,27 @@ def test_refund_ticket_is_not_created_before_user_confirmation(tmp_path):
 
 
 
-def test_passed_checkin_does_not_create_refund_ticket_or_task(tmp_path):
+def test_missing_historical_policy_snapshot_routes_to_manual_review_without_creating_case(tmp_path):
     from tests.refund_test_utils import build_refund_enabled_orchestrator
 
-    agent, tickets, tasks, _ = build_refund_enabled_orchestrator(tmp_path / "past-checkin.sqlite3")
+    agent, tickets, tasks, cases = build_refund_enabled_orchestrator(tmp_path / "past-checkin.sqlite3")
     context = {}
     result = agent.handle_booking_query(
         "我要退款",
         principal=principal("CUST-002"),
         context=context,
     )
-    assert result["status"] == "not_eligible"
-    assert "已超过预订入住时间" in result["answer"]
+    assert result["status"] == "manual_review_confirmation_required"
+    assert "缺少订单创建时适用的取消政策快照" in result["answer"]
     assert tickets.list_tickets(guest_id="CUST-002") == []
     assert tasks.list_tasks() == []
+    assert cases.list_by_ticket("not-created") == []
 
     blocked = agent.handle_booking_query(
         "确认退款", principal=principal("CUST-002"),
         history=[{"intent": "transaction_request"}], context=context,
     )
+    assert blocked["status"] == "manual_review_confirmation_required"
     assert tickets.list_tickets(guest_id="CUST-002") == []
 
 
@@ -155,7 +157,7 @@ def test_guest_can_explicitly_handoff_non_refundable_case_for_manual_review(tmp_
         "我要退款",
         principal=principal("CUST-002"), context=context,
     )
-    assert first["status"] == "not_eligible"
+    assert first["status"] == "manual_review_confirmation_required"
     handoff = agent.handle_booking_query(
         "转人工复核", principal=principal("CUST-002"),
         history=[{"intent": "transaction_request"}], context=context,
