@@ -56,6 +56,8 @@
 - 验收：NOT_SUBMITTED 可原子撤销；SUBMITTING/UNKNOWN 不能直接撤销或重试；FAILED 先重新核验后由授权人员决定新尝试；SUCCEEDED 有凭证才登记完成。
 
 #### G-05 人工审批、协商、申诉缺少独立领域对象和状态
+- 2.0.4 初步实现：新增 `refund_appeals` 与 append-only `refund_appeal_events`；申诉仅允许在 RefundCase 已拒绝后提交；每次申诉独立编号，必须提供非空新证据，且证据/事实指纹不能与该申请历史申诉重复；同一时间只允许一笔活动申诉；幂等键防止重复提交；人工审核结果和理由追加留痕。
+- 当前边界：Appeal 尚未接入 ConversationOrchestrator、员工工作台和 Task；审核人身份目前是 actor 字段，不构成生产级 RBAC；用户拒绝人工最终方案后的 Negotiation 独立实体仍待实现。
 - 证据：RefundCaseService 目前状态转换只覆盖 POLICY_REVIEW_REQUIRED、PENDING_VERIFICATION、VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION、MANUAL_REVIEW、APPROVED_FOR_MANUAL_REFUND、REJECTED、REFUND_RECORDED；无 Appeal/Negotiation 实体。
 - 风险：多次申诉、逐次证据、审批人权限、人工最终方案、用户拒绝后协商都只能挤入 decision_json 或覆盖状态。
 - 改造：新增 refund_appeals；Quote 保存人工批准方案；人工协商以 ServiceEvent + Task/Negotiation 记录；原审批和拒绝记录不可覆盖。
@@ -148,6 +150,6 @@
 
 - 不具备真实支付渠道提交、撤销、对账或到账查询。
 - 不具备生产级实时消息推送；Outbox/工作台待办仍待实现。
-- 不具备完整 Appeal、Quote、RefundExecution 独立实体。
+- Quote、RefundExecution、Appeal 已有第一版独立持久化模型，但尚未完成端到端对话/工作台集成、生产级权限与渠道对账。
 - Demo PIN 不等于生产级 RBAC。
 - 当前 CI 通过不代表 Codespaces 浏览器端到端验收通过。
