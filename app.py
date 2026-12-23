@@ -21,6 +21,10 @@ from services.task_service import TaskService, TASK_TRANSITIONS
 from services.service_workflow import ServiceWorkflow
 from services.refund_case_service import RefundCaseService
 from services.refund_workflow import RefundWorkflow
+from services.quote_service import QuoteService
+from services.refund_appeal_service import RefundAppealService
+from services.refund_negotiation_service import RefundNegotiationService
+from services.refund_conversation_handler import RefundConversationHandler
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -56,6 +60,27 @@ if "ees_task_service" not in st.session_state:
 
 if "ees_refund_case_service" not in st.session_state:
     st.session_state.ees_refund_case_service = RefundCaseService(ticket_db_path)
+
+if "ees_quote_service" not in st.session_state:
+    st.session_state.ees_quote_service = QuoteService(ticket_db_path)
+
+if "ees_refund_appeal_service" not in st.session_state:
+    st.session_state.ees_refund_appeal_service = RefundAppealService(ticket_db_path)
+
+if "ees_refund_negotiation_service" not in st.session_state:
+    st.session_state.ees_refund_negotiation_service = RefundNegotiationService(ticket_db_path)
+
+if "ees_refund_followup_handler" not in st.session_state:
+    st.session_state.ees_refund_followup_handler = RefundConversationHandler(
+        st.session_state.ees_refund_case_service,
+        st.session_state.ees_quote_service,
+        st.session_state.ees_refund_appeal_service,
+        st.session_state.ees_refund_negotiation_service,
+    )
+
+st.session_state.ees_conversation_orchestrator.refund_followup_handler = (
+    st.session_state.ees_refund_followup_handler
+)
 
 if "ees_refund_workflow" not in st.session_state:
     st.session_state.ees_refund_workflow = RefundWorkflow(
