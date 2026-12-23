@@ -169,6 +169,15 @@ class RefundCaseService:
             event_type, str(actor_id), json.dumps(payload or {}, ensure_ascii=False, sort_keys=True), now,
         ))
 
+    def get_case(self, refund_case_id):
+        """Fetch one RefundCase by its stable identifier."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM refund_cases WHERE refund_case_id=?",
+                (str(refund_case_id),),
+            ).fetchone()
+        return self._row(row)
+
     def get_by_ticket(self, ticket_id):
         """Backward-compatible latest-case lookup; use list_by_ticket for history."""
         with self._connection() as conn:
