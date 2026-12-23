@@ -10,6 +10,13 @@ def test_refund_case_migration_preserves_cases_events_and_allows_multiple_cases(
         PRAGMA foreign_keys=ON;
         CREATE TABLE tickets (ticket_id TEXT PRIMARY KEY);
         INSERT INTO tickets VALUES ('TKT-1');
+        CREATE TABLE tasks (
+            task_id TEXT PRIMARY KEY,
+            ticket_id TEXT NOT NULL,
+            task_type TEXT NOT NULL
+        );
+        INSERT INTO tasks VALUES ('TSK-REFUND','TKT-1','REFUND_VERIFICATION');
+        INSERT INTO tasks VALUES ('TSK-GENERIC','TKT-1','OTHER');
         CREATE TABLE refund_cases (
             refund_case_id TEXT PRIMARY KEY,
             ticket_id TEXT NOT NULL UNIQUE,
@@ -55,6 +62,14 @@ def test_refund_case_migration_preserves_cases_events_and_allows_multiple_cases(
     assert conn.execute("SELECT COUNT(*) FROM refund_events").fetchone()[0] == 1
     assert conn.execute("SELECT application_no FROM refund_cases WHERE refund_case_id='RFC-1'").fetchone()[0] == 1
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    task_columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
+    assert "refund_case_id" in task_columns
+    assert conn.execute(
+        "SELECT refund_case_id FROM tasks WHERE task_id='TSK-REFUND'"
+    ).fetchone()[0] == "RFC-1"
+    assert conn.execute(
+        "SELECT refund_case_id FROM tasks WHERE task_id='TSK-GENERIC'"
+    ).fetchone()[0] is None
     conn.execute("""
         INSERT INTO refund_cases (
             refund_case_id,ticket_id,booking_id,application_no,parent_refund_case_id,
