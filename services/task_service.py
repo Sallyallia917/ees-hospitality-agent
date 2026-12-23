@@ -116,9 +116,11 @@ class TaskService:
             if "refund_case_id" not in task_columns:
                 # Nullable relationship preserves all non-refund Tasks. SQLite
                 # permits the parent table to be created later in startup order.
+                # Keep the nullable reference as an application-validated
+                # relationship: TaskService may initialize before RefundCaseService
+                # creates its table, and generic Tasks must remain independent.
                 conn.execute(
-                    "ALTER TABLE tasks ADD COLUMN refund_case_id TEXT "
-                    "REFERENCES refund_cases(refund_case_id) ON DELETE RESTRICT"
+                    "ALTER TABLE tasks ADD COLUMN refund_case_id TEXT"
                 )
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_tasks_refund_case
