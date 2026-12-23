@@ -103,6 +103,41 @@ def migrate(db_path: str) -> Path:
             ON refund_cases(ticket_id, application_no)
         """)
 
+        # Add the nullable Task -> RefundCase association when the Task table
+        # exists. Backfill only unambiguous legacy refund tasks: exactly one
+        # RefundCase for the Ticket. Never guess when multiple cases exist.
+        task_table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'"
+        ).fetchone()
+        linked_task_count = 0
+        if task_table_exists:
+            task_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(tasks)")
+            }
+            if "refund_case_id" not in task_columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN refund_case_id TEXT")
+            conn.execute("""
+                UPDATE tasks
+                SET refund_case_id = (
+                    SELECT MIN(rc.refund_case_id)
+                    FROM refund_cases AS rc
+                    WHERE rc.ticket_id = tasks.ticket_id
+                )
+                WHERE refund_case_id IS NULL
+                  AND task_type IN ('REFUND_POLICY_REVIEW', 'REFUND_VERIFICATION')
+                  AND (
+                    SELECT COUNT(*) FROM refund_cases AS rc
+                    WHERE rc.ticket_id = tasks.ticket_id
+                  ) = 1
+            """)
+            linked_task_count = conn.execute(
+                "SELECT COUNT(*) FROM tasks WHERE refund_case_id IS NOT NULL"
+            ).fetchone()[0]
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_tasks_refund_case
+                ON tasks(refund_case_id)
+            """)
+
         new_count = conn.execute("SELECT COUNT(*) FROM refund_cases").fetchone()[0]
         new_event_count = conn.execute("SELECT COUNT(*) FROM refund_events").fetchone()[0]
         if new_count != old_count or new_event_count != event_count:
@@ -130,6 +165,7 @@ def main() -> None:
     print(f"Backup: {backup}")
     print("Existing RefundCase and RefundEvent rows were preserved.")
     print("Existing cases were assigned application_no=1 and legacy idempotency keys.")
+    print("Unambiguous legacy refund Tasks were linked to their sole RefundCase.")
     print("No historical Quote, Appeal or payment execution records were fabricated.")
 
 
