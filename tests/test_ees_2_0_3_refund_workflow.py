@@ -598,7 +598,34 @@ def test_refund_workflow_creates_sequential_cases_and_case_linked_tasks(tmp_path
     assert second_case["parent_refund_case_id"] == first_case["refund_case_id"]
     assert second_task["refund_case_id"] == second_case["refund_case_id"]
     assert second_task["task_id"] != first_task["task_id"]
-    assert cases.list_by_ticket(first["ticket"]["ticket_id"]) == [first_case, second_case]
+
+    # Completing the second application's task must update the second case,
+    # not the first (older) terminal case on the same canonical Ticket.
+    service_workflow = ServiceWorkflow(tickets, tasks, cases)
+    assert service_workflow.transition_task(
+        second_task["task_id"], "ACCEPTED", "staff-2", "FINANCE"
+    )["ok"] is True
+    assert service_workflow.transition_task(
+        second_task["task_id"], "IN_PROGRESS", "staff-2", "FINANCE"
+    )["ok"] is True
+    completion = service_workflow.transition_task(
+        second_task["task_id"], "COMPLETED", "staff-2", "FINANCE",
+        result_summary="第二次申请退款核验完成",
+        result_evidence={
+            "paid_amount_cents": 128000,
+            "already_refunded_amount_cents": 0,
+            "refundable_amount_cents": 128000,
+            "currency": "CNY",
+            "verification_reference": "PAYMENT-VERIFY-SECOND",
+            "conclusion": "第二次申请核验完成，等待人工确认",
+        },
+    )
+    assert completion["ok"] is True
+    assert completion["refund_case_sync"]["ok"] is True
+    assert cases.list_by_ticket(first["ticket"]["ticket_id"])[0]["refund_status"] == "REJECTED"
+    assert cases.list_by_ticket(first["ticket"]["ticket_id"])[1]["refund_status"] == (
+        "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION"
+    )
 
     replay = workflow.submit_refund_request(
         "guest-sequential", order, order_policy,
