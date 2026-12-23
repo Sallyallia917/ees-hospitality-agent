@@ -57,8 +57,8 @@
 
 #### G-05 人工审批、协商、申诉缺少独立领域对象和状态
 - 2.0.4 初步实现：新增 `refund_appeals` 与 append-only `refund_appeal_events`；申诉仅允许在 RefundCase 已拒绝后提交；每次申诉独立编号，必须提供非空新证据，且证据/事实指纹不能与该申请历史申诉重复；同一时间只允许一笔活动申诉；幂等键防止重复提交；人工审核结果和理由追加留痕。
-- 当前边界：Appeal 与 Negotiation 已有独立持久化模型，但尚未接入 ConversationOrchestrator、员工工作台和 Task；审核人身份目前是 actor 字段，不构成生产级 RBAC。
-- 证据：RefundCaseService 目前状态转换只覆盖 POLICY_REVIEW_REQUIRED、PENDING_VERIFICATION、VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION、MANUAL_REVIEW、APPROVED_FOR_MANUAL_REFUND、REJECTED、REFUND_RECORDED；无 Appeal/Negotiation 实体。
+- 当前边界：Appeal/Negotiation 已接入 ConversationOrchestrator 的住客后续对话入口；申诉会校验本人归属及 REJECTED 状态，协商会校验最新 Quote 已被拒绝。员工工作台报价创建/协商处理、Appeal/Negotiation Task 自动生成仍未完成；审核人身份目前是 actor 字段，不构成生产级 RBAC。
+- 证据：RefundCaseService 仍负责退款申请主状态；Appeal/Negotiation 已拆分为独立服务，并通过 RefundConversationHandler 接入住客后续对话，但未形成工作台 Task 闭环。
 - 风险：多次申诉、逐次证据、审批人权限、人工最终方案、用户拒绝后协商都只能挤入 decision_json 或覆盖状态。
 - 改造：新增 refund_appeals；Quote 保存人工批准方案；人工协商以 ServiceEvent + Task/Negotiation 记录；原审批和拒绝记录不可覆盖。
 - 验收：同一 RefundCase 多次申诉可独立追踪；用户拒绝人工最终报价时不执行退款并创建人工协商待办。
@@ -150,7 +150,7 @@
 
 - 不具备真实支付渠道提交、撤销、对账或到账查询。
 - 不具备生产级实时消息推送；Outbox/工作台待办仍待实现。
-- Quote、RefundExecution、Appeal 已有第一版独立持久化模型，但尚未完成端到端对话/工作台集成、生产级权限与渠道对账。
+- Quote、RefundExecution、Appeal、Negotiation 已有第一版独立持久化模型。Appeal/Negotiation 已接入住客对话入口；初始报价仍走旧的 context 试算确认路径，QuoteService 尚未成为初始报价的端到端数据源；员工工作台、任务闭环、生产级权限与渠道对账仍待实现。
 - Demo PIN 不等于生产级 RBAC。
 - 当前 CI 通过不代表 Codespaces 浏览器端到端验收通过。
 
@@ -158,5 +158,5 @@
 
 - 已实现并由自动化测试覆盖：Task.refund_case_id 关联、RefundCase 级任务匹配、Quote、RefundExecution、Appeal 与 Negotiation 的第一版独立持久化模型。
 - Negotiation 只在用户拒绝某个已持久化 Quote 后开启；每次人工新方案引用新 Quote 版本；用户拒绝/还价继续保持协商开启；接受必须先由 QuoteService 记录接受。
-- 仍未完成：ConversationOrchestrator 与员工工作台端到端集成、申诉/协商 Task 自动生成、统一 ServiceTimeline、NotificationOutbox、生产 RBAC、支付渠道对账与累计退款并发控制。
+- 已完成部分：ConversationOrchestrator 可接收本人 RefundCase 的申诉与协商消息；申诉仅在 REJECTED 状态受理，协商仅在最新 Quote 已 DECLINED 时建立。仍未完成：初始 QuoteService 对话集成、员工工作台报价/协商操作、申诉/协商 Task 自动生成、统一 ServiceTimeline、NotificationOutbox、生产 RBAC、支付渠道对账与累计退款并发控制。
 - 本文件中早期“尚未实现”的描述是审查时点记录；以本节和当前代码为准。
