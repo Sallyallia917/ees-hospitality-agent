@@ -40,12 +40,16 @@
 - 验收：同一订单先后创建两次退款申请，得到一个 canonical Ticket、两个 RefundCase、独立事件与任务；相同幂等键重放不新增记录。
 
 #### G-03 缺少 Quote 独立实体与报价有效期
+- 2.0.4 初步实现：新增 `refund_quotes` 与追加式 `refund_quote_events`；每个 RefundCase 的报价版本唯一递增，金额、币种、计算快照、政策快照引用、规则版本和有效期持久化。报价财务条款由数据库触发器保护为不可变；用户接受/拒绝与过期均追加事件；新版本需提供变更原因并将前一有效/已接受报价标记为 SUPERSEDED。
+- 当前边界：报价服务尚未接入对话 orchestrator；人工复核与用户端报价确认的端到端联动待后续实现。报价变更与已有执行授权的协调仍需补强。
 - 证据：`conversation_orchestrator.py` 将 refund_quote 保存在当前对话 context，并在用户确认时重新计算；RefundCase 创建时只保存 decision_json。
 - 风险：报价版本、过期、人工改价、用户接受/拒绝和旧报价无法形成可靠持久审计；会话丢失可能影响状态恢复。
 - 改造：新增 refund_quotes；报价版本不可覆盖；保存 expires_at、规则版本、政策快照引用、计算细节和用户决策。过期只提示并记事件，不自动重算或创建新申请。
 - 验收：报价过期后不生成新报价、不创建任务；用户重新申请时产生新 RefundCase/新 Quote；旧报价可查询。
 
 #### G-04 缺少 RefundExecution 独立实体与支付渠道状态机
+- 2.0.4 初步实现：新增 `refund_executions`，每次执行尝试独立编号、幂等键和 append-only 事件；要求关联已接受 Quote；支持 NOT_SUBMITTED、SUBMITTING、SUBMITTED、PROCESSING、UNKNOWN、SUCCEEDED、FAILED、CANCELLED 的受控转换；成功必须提供渠道凭证，明确失败必须提供失败证据；活动或未知执行阻止创建新尝试。
+- 当前边界：仅为模拟执行状态持久化，不连接支付渠道；尚未完成授权角色校验、累计退款并发额度锁、渠道对账服务和真实撤销/提交互斥。
 - 证据：当前 `APPROVED_FOR_MANUAL_REFUND -> REFUND_RECORDED`；员工在 app.py 中手工登记外部退款金额与凭证。没有独立 execution 表、渠道请求 ID、提交状态、UNKNOWN、重试记录或原子撤销保护。
 - 风险：无法判断是否已提交渠道，不能安全处理提交前撤销、提交后撤销意愿、渠道失败和重复执行。
 - 改造：新增 refund_executions，状态至少包括 NOT_SUBMITTED、SUBMITTING、SUBMITTED、PROCESSING、UNKNOWN、SUCCEEDED、FAILED、CANCELLED；每次尝试独立记录；服务端事务/锁控制撤销与提交并发。
