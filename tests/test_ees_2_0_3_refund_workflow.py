@@ -481,3 +481,64 @@ def test_refund_workflow_missing_order_snapshot_creates_manual_review_task(tmp_p
     assert result["decision"]["decision"] == "MANUAL_REVIEW"
     assert result["tasks"][0]["task_type"] == "REFUND_POLICY_REVIEW"
     assert "不得直接采用当前政策推断历史规则" in result["tasks"][0]["description"]
+
+
+def test_same_canonical_ticket_supports_sequential_refund_applications(tmp_path):
+    tickets, tasks, cases, ticket_id, first_case, first_task = _refund_services(tmp_path)
+    assert first_case["application_no"] == 1
+    assert first_case["parent_refund_case_id"] is None
+
+    rejected = cases.update_status(
+        first_case["refund_case_id"], "REJECTED",
+        actor_id="reviewer-1", note="首次申请经人工复核后拒绝",
+    )
+    assert rejected["ok"] is True
+
+    second = cases.create_case(
+        ticket_id=ticket_id,
+        booking_id="BOOK-REFUND-1",
+        guest_id="guest-1",
+        decision={"decision": "MANUAL_REVIEW", "reason_code": "NEW_EVIDENCE"},
+        booking_snapshot={"paid_amount_cents": 128000, "already_refunded_amount_cents": 0, "currency": "CNY"},
+        policy_snapshot=POLICY,
+        idempotency_key="guest-1:operation-2",
+    )
+    assert second["ok"] is True
+    assert second["created"] is True
+    assert second["case"]["application_no"] == 2
+    assert second["case"]["parent_refund_case_id"] == first_case["refund_case_id"]
+    assert second["case"]["refund_case_id"] != first_case["refund_case_id"]
+
+    replay = cases.create_case(
+        ticket_id=ticket_id,
+        booking_id="BOOK-REFUND-1",
+        guest_id="guest-1",
+        decision={"decision": "MANUAL_REVIEW"},
+        booking_snapshot={},
+        policy_snapshot={},
+        idempotency_key="guest-1:operation-2",
+    )
+    assert replay["ok"] is True
+    assert replay["created"] is False
+    assert replay["case"]["refund_case_id"] == second["case"]["refund_case_id"]
+
+    all_cases = cases.list_by_ticket(ticket_id)
+    assert [case["application_no"] for case in all_cases] == [1, 2]
+    assert cases.get_by_ticket(ticket_id)["refund_case_id"] == second["case"]["refund_case_id"]
+
+
+def test_new_refund_application_is_blocked_while_previous_case_is_active(tmp_path):
+    _, _, cases, ticket_id, first_case, _ = _refund_services(tmp_path)
+    result = cases.create_case(
+        ticket_id=ticket_id,
+        booking_id="BOOK-REFUND-1",
+        guest_id="guest-1",
+        decision={"decision": "FULL_REFUND"},
+        booking_snapshot={},
+        policy_snapshot=POLICY,
+        idempotency_key="guest-1:premature-second-application",
+    )
+    assert result["ok"] is False
+    assert result["error"] == "active_refund_case_exists"
+    assert result["active_refund_case_id"] == first_case["refund_case_id"]
+    assert len(cases.list_by_ticket(ticket_id)) == 1
