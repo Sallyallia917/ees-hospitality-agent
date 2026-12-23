@@ -58,11 +58,17 @@ def test_quote_expiry_does_not_create_new_quote_or_recalculate(tmp_path):
     assert created["ok"] is False
     assert created["error"] == "quote_expiry_must_be_future"
 
-    valid = service.create_quote(case_id, 8000, "CNY", _expiry(), "system")["quote"]
-    past = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
-    expired = service.expire_due_quotes(now=past)
-    assert expired["count"] == 0
-    assert service.get_quote(valid["quote_id"])["quote_status"] == "PRESENTED"
+    short_expiry = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
+    valid = service.create_quote(case_id, 8000, "CNY", short_expiry, "system")["quote"]
+    after_expiry = (
+        datetime.fromisoformat(valid["expires_at"]) + timedelta(seconds=1)
+    ).isoformat()
+    expired = service.expire_due_quotes(now=after_expiry)
+    assert expired["count"] == 1
+    assert service.get_quote(valid["quote_id"])["quote_status"] == "EXPIRED"
+    assert [e["event_type"] for e in service.list_events(valid["quote_id"])] == [
+        "QUOTE_PRESENTED", "QUOTE_EXPIRED"
+    ]
     assert len(service.list_by_case(case_id)) == 1
 
 
