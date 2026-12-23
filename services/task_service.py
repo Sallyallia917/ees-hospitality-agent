@@ -110,6 +110,20 @@ class TaskService:
                     FOREIGN KEY(ticket_id) REFERENCES tickets(ticket_id) ON DELETE RESTRICT
                 )
             """)
+            task_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
+            }
+            if "refund_case_id" not in task_columns:
+                # Nullable relationship preserves all non-refund Tasks. SQLite
+                # permits the parent table to be created later in startup order.
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN refund_case_id TEXT "
+                    "REFERENCES refund_cases(refund_case_id) ON DELETE RESTRICT"
+                )
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_tasks_refund_case
+                ON tasks(refund_case_id)
+            """)
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_tasks_ticket_status
                 ON tasks(ticket_id, status)
@@ -182,7 +196,7 @@ class TaskService:
         self, ticket_id, task_type, department, title,
         description="", priority="NORMAL", assignee_id=None,
         due_at=None, idempotency_key=None, actor_id="system",
-        actor_role="SYSTEM",
+        actor_role="SYSTEM", refund_case_id=None,
     ):
         ticket_id = str(ticket_id or "").strip()
         task_type = str(task_type or "OTHER").strip().upper()
@@ -212,6 +226,15 @@ class TaskService:
             ).fetchone()
             if ticket is None:
                 return {"ok": False, "error": "ticket_not_found"}
+            if refund_case_id is not None:
+                case = conn.execute(
+                    "SELECT refund_case_id, ticket_id FROM refund_cases WHERE refund_case_id=?",
+                    (str(refund_case_id),),
+                ).fetchone()
+                if case is None:
+                    return {"ok": False, "error": "refund_case_not_found"}
+                if case["ticket_id"] != ticket_id:
+                    return {"ok": False, "error": "refund_case_ticket_mismatch"}
             if ticket["duplicate_of_ticket_id"]:
                 return {
                     "ok": False, "error": "duplicate_ticket_read_only",
@@ -241,12 +264,12 @@ class TaskService:
                 INSERT INTO tasks (
                     task_id, ticket_id, task_type, department, assignee_id,
                     title, description, priority, status, due_at, result_summary,
-                    idempotency_key, created_at, updated_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    idempotency_key, created_at, updated_at, refund_case_id
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, (
                 task_id, ticket_id, task_type, department, assignee_id,
                 title, description, priority, "OPEN", due_at, None,
-                key, now, now,
+                key, now, now, str(refund_case_id) if refund_case_id is not None else None,
             ))
             sequence_no = conn.execute(
                 "SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM task_events WHERE task_id=?",
@@ -277,7 +300,7 @@ class TaskService:
 
     def list_tasks(
         self, ticket_id=None, department=None, assignee_id=None, status=None,
-        limit=100, include_duplicate_tickets=False,
+        limit=100, include_duplicate_tickets=False, refund_case_id=None,
     ):
         clauses = []
         params = []
@@ -286,6 +309,7 @@ class TaskService:
             ("t.department", str(department).upper() if department else None),
             ("t.assignee_id", assignee_id),
             ("t.status", str(status).upper() if status else None),
+            ("t.refund_case_id", refund_case_id),
         ):
             if value is not None:
                 clauses.append(column + "=?")
