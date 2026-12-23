@@ -3,7 +3,7 @@
 - 分析基准分支：`feat/ees-2-0-3-refund-workflow`
 - 分析对象：当前 GitHub 文件内容；未运行 Codespaces 浏览器验收
 - 目标规范：`EES_REFUND_BUSINESS_RULES_AND_STATE_MACHINE_V1.0.md`、`EES_SERVICE_TICKET_TASK_REFUND_RELATIONSHIP_V1.0.md`
-- 本文是静态代码审查，不代表已完成 2.0.4 实现。
+- 本文保留最初静态审查基线；下方“实现状态校正”记录后续已完成项与仍未完成的边界。
 
 ## 1. 已核对文件
 
@@ -33,7 +33,7 @@
 #### G-02 RefundCase 与 Ticket 一对一，无法承载再次申请
 - 2.0.4 初步实现：RefundCase 新增 application_no、parent_refund_case_id、idempotency_key；同一 Ticket 可在前案终结后创建新申请，活动申请阻止并发新申请；get_by_ticket 返回最新申请，list_by_ticket 返回完整历史。
 - 新增显式 SQLite 迁移脚本，备份后重建 refund_cases，保留 RefundCase/RefundEvent 记录并执行外键核验。旧数据库必须先运行迁移，服务不会静默改写旧表。
-- 当前仍待完成：Task.refund_case_id 结构化关联与跨申请服务时间线。
+- 已完成：Task 增加 nullable refund_case_id；创建时校验 RefundCase 存在且属于同一 Ticket；ServiceWorkflow 按精确 RefundCase 解析退款核验任务。跨申请服务时间线仍待完成。
 - 证据：`refund_case_service.py` 的 refund_cases.ticket_id 定义为 UNIQUE；`ticket_service.py` 对 booking_id + issue_type 做永久 canonical 去重；`refund_workflow.py` 每次提交先复用 Ticket，再按 ticket_id 取已有 RefundCase。
 - 风险：同一订单同类问题再次申请可能返回旧 RefundCase/旧 Task，不能独立记录新申请、再次人工复核和累计金额。
 - 改造：保留 Booking+issue_type 的 canonical Ticket；移除 RefundCase.ticket_id UNIQUE；新增申请级 idempotency_key/application_no/parent_refund_case_id；每次新申请创建新 RefundCase 并关联既有 Ticket；同一未结束申请重放返回原记录。
@@ -57,7 +57,7 @@
 
 #### G-05 人工审批、协商、申诉缺少独立领域对象和状态
 - 2.0.4 初步实现：新增 `refund_appeals` 与 append-only `refund_appeal_events`；申诉仅允许在 RefundCase 已拒绝后提交；每次申诉独立编号，必须提供非空新证据，且证据/事实指纹不能与该申请历史申诉重复；同一时间只允许一笔活动申诉；幂等键防止重复提交；人工审核结果和理由追加留痕。
-- 当前边界：Appeal 尚未接入 ConversationOrchestrator、员工工作台和 Task；审核人身份目前是 actor 字段，不构成生产级 RBAC；用户拒绝人工最终方案后的 Negotiation 独立实体仍待实现。
+- 当前边界：Appeal 与 Negotiation 已有独立持久化模型，但尚未接入 ConversationOrchestrator、员工工作台和 Task；审核人身份目前是 actor 字段，不构成生产级 RBAC。
 - 证据：RefundCaseService 目前状态转换只覆盖 POLICY_REVIEW_REQUIRED、PENDING_VERIFICATION、VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION、MANUAL_REVIEW、APPROVED_FOR_MANUAL_REFUND、REJECTED、REFUND_RECORDED；无 Appeal/Negotiation 实体。
 - 风险：多次申诉、逐次证据、审批人权限、人工最终方案、用户拒绝后协商都只能挤入 decision_json 或覆盖状态。
 - 改造：新增 refund_appeals；Quote 保存人工批准方案；人工协商以 ServiceEvent + Task/Negotiation 记录；原审批和拒绝记录不可覆盖。
@@ -78,12 +78,12 @@
 - 验收：关键事件创建人工待办；模拟投递失败后可重试且不重复生成业务事件。
 
 #### G-08 任务类型不足以覆盖新退款流程
-- 证据：`task_service.py` 当前任务类型包括 REFUND_POLICY_REVIEW、REFUND_VERIFICATION，未包含申诉、执行、证据收集、渠道对账和协商任务。
+- 当前状态：Task 已有 nullable refund_case_id 关联；任务类型尚未扩展至申诉、执行、证据收集、渠道对账和协商。具体任务生成/完成条件与工作台接入仍待实现。
 - 改造：新增 REFUND_MANUAL_REVIEW、REFUND_EVIDENCE_COLLECTION、REFUND_EXECUTION、REFUND_APPEAL_REVIEW、REFUND_NEGOTIATION、REFUND_CHANNEL_RECONCILIATION；Task 增加 refund_case_id。
 - 验收：任务明确归属 RefundCase，完成条件按任务类型校验，不以自由文本摘要代替证据。
 
 #### G-09 Ticket 状态聚合需要纳入多 RefundCase
-- 证据：ServiceWorkflow 当前按 Ticket 下所有 Task 状态聚合；这是良好基础，但目前 Task 只有 ticket_id，没有 refund_case_id，无法区分多次退款申请的任务集合。
+- 当前状态：Task 已同时保存 ticket_id 与 nullable refund_case_id；ServiceWorkflow 的退款核验路径可按精确 RefundCase 匹配。Ticket 聚合状态仍按 Ticket 下全部任务投影，尚未建立按 RefundCase 维度的统一服务时间线与完整状态投影。
 - 改造：Task 同时关联 Ticket 和 RefundCase；Ticket 状态投影综合所有活动 RefundCase、任务及用户反馈。存在已提交渠道后的撤销请求时，Ticket 不可被错误标记为 CANCELLED/RESOLVED。
 - 验收：旧 RefundCase 已结束、新 RefundCase 处理中时，Ticket 保持服务处理中；单个 Task 完成不能关闭整个 Ticket。
 
@@ -153,3 +153,10 @@
 - Quote、RefundExecution、Appeal 已有第一版独立持久化模型，但尚未完成端到端对话/工作台集成、生产级权限与渠道对账。
 - Demo PIN 不等于生产级 RBAC。
 - 当前 CI 通过不代表 Codespaces 浏览器端到端验收通过。
+
+## 实现状态校正（2026-12-23）
+
+- 已实现并由自动化测试覆盖：Task.refund_case_id 关联、RefundCase 级任务匹配、Quote、RefundExecution、Appeal 与 Negotiation 的第一版独立持久化模型。
+- Negotiation 只在用户拒绝某个已持久化 Quote 后开启；每次人工新方案引用新 Quote 版本；用户拒绝/还价继续保持协商开启；接受必须先由 QuoteService 记录接受。
+- 仍未完成：ConversationOrchestrator 与员工工作台端到端集成、申诉/协商 Task 自动生成、统一 ServiceTimeline、NotificationOutbox、生产 RBAC、支付渠道对账与累计退款并发控制。
+- 本文件中早期“尚未实现”的描述是审查时点记录；以本节和当前代码为准。
