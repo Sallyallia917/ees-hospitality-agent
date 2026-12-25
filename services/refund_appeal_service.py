@@ -220,7 +220,8 @@ class RefundAppealService:
             ).fetchone()
             return {"ok": True, "created": True, "appeal": self._row(row)}
 
-    def review_appeal(self, appeal_id, decision, reviewer_id, note=""):
+    def review_appeal(self, appeal_id, decision, reviewer_id, note="",
+                      evidence_assessment=None):
         decision = str(decision or "").strip().upper()
         target = {"APPROVE": "APPROVED", "REJECT": "REJECTED"}.get(decision)
         reviewer = str(reviewer_id or "").strip()
@@ -230,6 +231,8 @@ class RefundAppealService:
             return {"ok": False, "error": "reviewer_required"}
         if not str(note or "").strip():
             return {"ok": False, "error": "review_note_required"}
+        if not isinstance(evidence_assessment, list) or not evidence_assessment:
+            return {"ok": False, "error": "evidence_assessment_required"}
         now = self._now()
         with self._connection(write=True) as conn:
             row = conn.execute(
@@ -238,6 +241,13 @@ class RefundAppealService:
             if row is None:
                 return {"ok": False, "error": "appeal_not_found"}
             if row["appeal_status"] not in {"SUBMITTED", "UNDER_REVIEW"}:
+                same_review = (
+                    row["reviewer_id"] == reviewer
+                    and row["review_decision"] == decision
+                    and row["review_note"] == str(note)
+                )
+                if row["appeal_status"] == target and same_review:
+                    return {"ok": True, "changed": False, "appeal": self._row(row)}
                 return {"ok": False, "error": "appeal_not_reviewable",
                         "appeal_status": row["appeal_status"]}
             conn.execute("""
@@ -246,6 +256,7 @@ class RefundAppealService:
             """, (target, reviewer, decision, str(note), now, str(appeal_id)))
             self._append_event(conn, str(appeal_id), "APPEAL_" + target, reviewer, {
                 "decision": decision, "note": str(note),
+                "evidence_assessment": evidence_assessment,
             }, now)
             updated = conn.execute(
                 "SELECT * FROM refund_appeals WHERE appeal_id=?", (str(appeal_id),)
