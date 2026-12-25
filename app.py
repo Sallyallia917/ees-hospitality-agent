@@ -25,6 +25,7 @@ from services.quote_service import QuoteService
 from services.refund_appeal_service import RefundAppealService
 from services.refund_negotiation_service import RefundNegotiationService
 from services.refund_conversation_handler import RefundConversationHandler
+from services.refund_followup_task_coordinator import RefundFollowupTaskCoordinator
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -70,12 +71,21 @@ if "ees_refund_appeal_service" not in st.session_state:
 if "ees_refund_negotiation_service" not in st.session_state:
     st.session_state.ees_refund_negotiation_service = RefundNegotiationService(ticket_db_path)
 
+if "ees_refund_followup_task_coordinator" not in st.session_state:
+    st.session_state.ees_refund_followup_task_coordinator = RefundFollowupTaskCoordinator(
+        st.session_state.ees_task_service,
+        st.session_state.ees_refund_case_service,
+        st.session_state.ees_refund_appeal_service,
+        st.session_state.ees_refund_negotiation_service,
+    )
+
 if "ees_refund_followup_handler" not in st.session_state:
     st.session_state.ees_refund_followup_handler = RefundConversationHandler(
         st.session_state.ees_refund_case_service,
         st.session_state.ees_quote_service,
         st.session_state.ees_refund_appeal_service,
         st.session_state.ees_refund_negotiation_service,
+        st.session_state.ees_refund_followup_task_coordinator,
     )
 
 st.session_state.ees_conversation_orchestrator.refund_followup_handler = (
