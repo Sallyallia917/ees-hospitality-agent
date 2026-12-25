@@ -50,7 +50,10 @@ def test_appeals_are_independent_and_each_requires_new_evidence(tmp_path):
         case_id, "guest-1", "补充凭证", [{"type": "photo", "id": "P-1"}],
         idempotency_key="appeal-first",
     )["appeal"]
-    service.review_appeal(first["appeal_id"], "REJECT", "reviewer-1", "证据不足")
+    service.review_appeal(
+        first["appeal_id"], "REJECT", "reviewer-1", "证据不足",
+        evidence_assessment=[{"reference": "P-1", "verification_status": "VERIFIED"}],
+    )
     second = service.create_appeal(
         case_id, "guest-1", "新增商家确认", [{"type": "message", "id": "M-2"}],
         facts={"merchant_confirmed": True}, idempotency_key="appeal-second",
@@ -83,7 +86,8 @@ def test_appeal_review_requires_actor_and_reason_and_is_audited(tmp_path):
     missing_note = service.review_appeal(appeal["appeal_id"], "APPROVE", "reviewer-1")
     assert missing_note["ok"] is False
     result = service.review_appeal(
-        appeal["appeal_id"], "APPROVE", "reviewer-1", "新证据足以支持例外处理"
+        appeal["appeal_id"], "APPROVE", "reviewer-1", "新证据足以支持例外处理",
+        evidence_assessment=[{"reference": "D-1", "verification_status": "VERIFIED"}],
     )
     assert result["ok"] is True
     assert result["appeal"]["appeal_status"] == "APPROVED"
