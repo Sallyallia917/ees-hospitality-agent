@@ -15,11 +15,12 @@ NEGOTIATION_MARKERS = ("继续协商", "继续谈", "协商", "还价", "不接�
 
 class RefundConversationHandler:
     def __init__(self, refund_case_service, quote_service,
-                 appeal_service, negotiation_service):
+                 appeal_service, negotiation_service, task_coordinator=None):
         self.refund_case_service = refund_case_service
         self.quote_service = quote_service
         self.appeal_service = appeal_service
         self.negotiation_service = negotiation_service
+        self.task_coordinator = task_coordinator
 
     @staticmethod
     def _result(status, answer, action, needs_human=True, clarification=False, data=None):
@@ -86,11 +87,29 @@ class RefundConversationHandler:
                     data={"refund_case_id": case_id, "error": result.get("error")},
                 )
             appeal = result["appeal"]
+            task_result = (
+                self.task_coordinator.ensure_appeal_review_task(appeal["appeal_id"])
+                if self.task_coordinator else None
+            )
+            if task_result is not None and not task_result.get("ok"):
+                return self._result(
+                    "appeal_submitted_task_pending",
+                    "申诉内容已保存，但人工审核待办暂未生成。请勿重复提交相同申诉；系统需要补建待办后工作人员才能处理。",
+                    "refund_appeal_task_pending",
+                    data={
+                        "refund_case_id": case_id, "appeal": appeal,
+                        "task_error": task_result.get("error"),
+                    },
+                )
             return self._result(
                 "appeal_submitted",
                 f"已记录您的第 {appeal['appeal_no']} 次申诉，编号 {appeal['appeal_id']}。本次内容作为您提交的陈述保存，尚未被认定为已核实证据；工作人员需要进一步审核。当前没有批准退款或执行退款。",
                 "refund_appeal_submitted",
-                data={"refund_case_id": case_id, "appeal": appeal, "created": result.get("created")},
+                data={
+                    "refund_case_id": case_id, "appeal": appeal,
+                    "created": result.get("created"),
+                    "task": task_result.get("task") if task_result else None,
+                },
             )
 
         quotes = self.quote_service.list_by_case(case_id)
@@ -125,11 +144,26 @@ class RefundConversationHandler:
                         principal.customer_id, text, key + ":response",
                     )
                     if response.get("ok"):
+                        task_result = (
+                            self.task_coordinator.ensure_negotiation_response_task(
+                                active["negotiation_id"], response["event"]["event_id"]
+                            ) if self.task_coordinator else None
+                        )
+                        if task_result is not None and not task_result.get("ok"):
+                            return self._result(
+                                "negotiation_recorded_task_pending",
+                                "协商意见已保存，但人工待办暂未生成。系统需要补建待办后工作人员才能继续处理。",
+                                "refund_negotiation_task_pending",
+                                data={"refund_case_id": case_id, "negotiation": active,
+                                      "response": response, "task_error": task_result.get("error")},
+                            )
                         return self._result(
                             "negotiation_updated",
                             "已将您的补充意见追加到当前协商记录。协商仍在进行，工作人员需要据此继续处理。",
                             "refund_negotiation_updated",
-                            data={"refund_case_id": case_id, "negotiation": active, "response": response},
+                            data={"refund_case_id": case_id, "negotiation": active,
+                                  "response": response,
+                                  "task": task_result.get("task") if task_result else None},
                         )
             return self._result(
                 "negotiation_not_created",
@@ -149,9 +183,24 @@ class RefundConversationHandler:
                 "refund_negotiation_partial",
                 data={"refund_case_id": case_id, "negotiation": negotiation, "error": response.get("error")},
             )
+        task_result = (
+            self.task_coordinator.ensure_negotiation_response_task(
+                negotiation["negotiation_id"], response["event"]["event_id"]
+            ) if self.task_coordinator else None
+        )
+        if task_result is not None and not task_result.get("ok"):
+            return self._result(
+                "negotiation_recorded_task_pending",
+                "协商记录和您的意见已保存，但人工待办暂未生成。系统需要补建待办后工作人员才能继续处理。",
+                "refund_negotiation_task_pending",
+                data={"refund_case_id": case_id, "negotiation": negotiation,
+                      "response": response, "task_error": task_result.get("error")},
+            )
         return self._result(
             "negotiation_started",
             "已记录您拒绝当前人工方案并希望继续协商的意见。协商记录已建立，工作人员需要提出新的正式报价；涉及金额或条款变化时必须生成新报价并由您重新确认。当前没有批准或执行退款。",
             "refund_negotiation_started",
-            data={"refund_case_id": case_id, "negotiation": negotiation, "response": response},
+            data={"refund_case_id": case_id, "negotiation": negotiation,
+                  "response": response,
+                  "task": task_result.get("task") if task_result else None},
         )
