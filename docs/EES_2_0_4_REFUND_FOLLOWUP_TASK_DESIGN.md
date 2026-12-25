@@ -110,17 +110,38 @@
 8. 完成后 Ticket 仍保持原终态；Task 可正常完成并保留事件审计。
 9. 工作台按 RefundCase ID 可以查询终态 Ticket 下的 follow-up Task。
 
-## 8. 实施顺序
+## 8. 实施状态（2026-12-25）
 
-1. 扩展 Task 类型与终态 Ticket 的受限创建规则。
-2. 为 Appeal 增加结构化 evidence assessment 与审核结果校验。
-3. 增加 Follow-up Task Coordinator：根据已持久化 Appeal / Negotiation 事件创建幂等 Task。
-4. 在 RefundConversationHandler 中，只有业务事件成功持久化后才调用 Coordinator；创建 Task 失败必须返回明确的“业务记录已保存、人工待办未生成”状态并允许重试。
-5. 增加 ServiceWorkflow 终态保护与 Task 状态独立性测试。
-6. 接入员工工作台独立待办查询和处理动作。
-7. 最后再实现统一 ServiceTimeline / NotificationOutbox。
+已在目标分支实现：
 
-## 9. 当前不在本设计范围内
+1. Task 新增 `REFUND_APPEAL_REVIEW`、`REFUND_NEGOTIATION_RESPONSE` 类型。
+2. Task 继续使用结构化 `refund_case_id` 关联申请；follow-up Task 可挂接已终态 canonical Ticket，但普通 Task 仍被拒绝。
+3. Task 幂等键同时校验 Ticket、Task 类型和 RefundCase，避免同键被误用于另一业务对象。
+4. 新增 `RefundFollowupTaskCoordinator`，申诉按 appeal_id 幂等建任务，协商按不可变住客响应 event_id 幂等建任务。
+5. RefundConversationHandler 在申诉/协商业务记录成功后创建人工 Task；若建任务失败，返回“业务记录已保存、待办待补建”的明确状态，用户重放同一业务请求可安全补建。
+6. Appeal 审核要求结构化证据评估，并支持同一审核结果的安全重放。
+7. 员工工作台按 Task 的 RefundCase ID 读取具体申请；增加申诉审核证据录入、审核结果记录，以及协商新报价版本创建和人工方案记录。
+8. 终态 Ticket 不会因 follow-up Task 状态变化而重开；follow-up Task 仍独立流转。
+
+新增自动化覆盖包括终态 Ticket 后续任务创建、普通 Task 拒绝、RefundCase 关联校验、申诉/协商任务幂等、申诉审核结构化证据，以及对话入口自动派发任务。
+
+尚待完成：
+
+- 住客侧查看新协商报价并接受/拒绝的完整交互。
+- 员工工作台更完整的 Appeal / Negotiation 时间线视图。
+- 统一 ServiceTimeline / NotificationOutbox。
+- 生产级 RBAC、真实通知和真实支付渠道。
+- 实际 Codespaces 数据库迁移与浏览器验收。
+
+## 9. 下一阶段实施顺序
+
+1. 完成住客对新 Quote 的查看、接受/拒绝及 Negotiation 状态闭环。
+2. 建立 RefundCase 维度的员工/住客服务时间线。
+3. 建设 NotificationOutbox 和失败重试。
+4. 完成授权边界与角色权限验证。
+5. 最后执行真实 Codespaces 数据迁移和端到端浏览器验收。
+
+## 10. 当前不在本设计范围内
 
 - 不重开 Ticket，不修改旧 Task 终态。
 - 不自动批准退款、不自动生成或接受报价、不执行支付。
