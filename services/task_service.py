@@ -29,7 +29,8 @@ TASK_TRANSITIONS = {
 }
 TASK_TYPES = {
     "REPAIR", "CLEANING", "FRONT_DESK_REVIEW",
-    "BILLING_REVIEW", "SECURITY_REVIEW", "REFUND_POLICY_REVIEW", "REFUND_VERIFICATION", "OTHER",
+    "BILLING_REVIEW", "SECURITY_REVIEW", "REFUND_POLICY_REVIEW", "REFUND_VERIFICATION",
+    "REFUND_APPEAL_REVIEW", "REFUND_NEGOTIATION_RESPONSE", "OTHER",
 }
 DEPARTMENTS = {"ENGINEERING", "HOUSEKEEPING", "FRONT_DESK", "FINANCE", "MANAGEMENT"}
 PRIORITIES = {"LOW", "NORMAL", "HIGH", "URGENT"}
@@ -210,6 +211,11 @@ class TaskService:
             return {"ok": False, "error": "ticket_id_and_title_required"}
         if task_type not in TASK_TYPES:
             return {"ok": False, "error": "invalid_task_type"}
+        followup_task = task_type in {
+            "REFUND_APPEAL_REVIEW", "REFUND_NEGOTIATION_RESPONSE"
+        }
+        if followup_task and not str(refund_case_id or "").strip():
+            return {"ok": False, "error": "refund_case_required_for_followup_task"}
         if department not in DEPARTMENTS:
             return {"ok": False, "error": "invalid_department"}
         if priority not in PRIORITIES:
@@ -258,7 +264,7 @@ class TaskService:
                     "task": self._task_row(existing),
                 }
 
-            if ticket["status"] in {"RESOLVED", "CLOSED", "CANCELLED"}:
+            if ticket["status"] in {"RESOLVED", "CLOSED", "CANCELLED"} and not followup_task:
                 return {"ok": False, "error": "ticket_not_open_for_tasks"}
 
             task_id = "TSK-" + uuid.uuid4().hex[:10].upper()
@@ -285,7 +291,11 @@ class TaskService:
             """, (
                 sequence_no, "TEV-" + uuid.uuid4().hex[:12].upper(), task_id,
                 "TASK_CREATED", None, "OPEN", str(actor_id), str(actor_role).upper(),
-                json.dumps({"ticket_id": ticket_id, "department": department}, ensure_ascii=False),
+                json.dumps({
+                    "ticket_id": ticket_id, "department": department,
+                    "task_type": task_type,
+                    "refund_case_id": str(refund_case_id) if refund_case_id is not None else None,
+                }, ensure_ascii=False),
                 now,
             ))
             row = conn.execute(
@@ -361,6 +371,14 @@ class TaskService:
                     "paid_amount_cents", "already_refunded_amount_cents",
                     "refundable_amount_cents", "currency", "verification_reference", "conclusion"
                 ),
+                "REFUND_APPEAL_REVIEW": (
+                    "appeal_id", "reviewer_id", "review_decision", "review_note",
+                    "evidence_assessment", "next_action"
+                ),
+                "REFUND_NEGOTIATION_RESPONSE": (
+                    "negotiation_id", "source_response_event_id",
+                    "offer_summary", "next_action", "staff_actor_id"
+                ),
             }.get(task_type, ())
             if required_evidence:
                 if not isinstance(evidence, dict):
@@ -374,6 +392,17 @@ class TaskService:
                         "ok": False, "error": "refund_evidence_incomplete",
                         "missing_fields": missing_evidence,
                     }
+                if task_type == "REFUND_APPEAL_REVIEW":
+                    assessment = evidence.get("evidence_assessment")
+                    if not isinstance(assessment, list) or not assessment:
+                        return {"ok": False, "error": "appeal_evidence_assessment_required"}
+                    if str(evidence.get("review_decision", "")).upper() not in {"APPROVE", "REJECT"}:
+                        return {"ok": False, "error": "invalid_appeal_review_decision"}
+                if task_type == "REFUND_NEGOTIATION_RESPONSE":
+                    has_quote = bool(evidence.get("offer_quote_id") and evidence.get("quote_version"))
+                    explanation_only = bool(str(evidence.get("no_quote_reason") or "").strip())
+                    if not (has_quote or explanation_only):
+                        return {"ok": False, "error": "negotiation_quote_or_reason_required"}
                 if task_type == "REFUND_VERIFICATION":
                     try:
                         amounts = (
