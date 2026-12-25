@@ -256,7 +256,13 @@ class TaskService:
                 "SELECT * FROM tasks WHERE idempotency_key=?", (key,)
             ).fetchone()
             if existing:
-                if existing["ticket_id"] != ticket_id:
+                if (
+                    existing["ticket_id"] != ticket_id
+                    or existing["task_type"] != task_type
+                    or existing["refund_case_id"] != (
+                        str(refund_case_id) if refund_case_id is not None else None
+                    )
+                ):
                     return {"ok": False, "error": "idempotency_key_conflict"}
                 return {
                     "ok": True, "created": False,
