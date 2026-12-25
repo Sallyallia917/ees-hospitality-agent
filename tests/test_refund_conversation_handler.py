@@ -7,6 +7,8 @@ from services.refund_appeal_service import RefundAppealService
 from services.refund_case_service import RefundCaseService
 from services.refund_conversation_handler import RefundConversationHandler
 from services.refund_negotiation_service import RefundNegotiationService
+from services.refund_followup_task_coordinator import RefundFollowupTaskCoordinator
+from services.task_service import TaskService
 from services.ticket_service import TicketService
 
 
@@ -46,7 +48,9 @@ def _setup(tmp_path, rejected=True, declined_quote=True):
         )["ok"]
     appeals = RefundAppealService(db)
     negotiations = RefundNegotiationService(db)
-    handler = RefundConversationHandler(cases, quotes, appeals, negotiations)
+    tasks = TaskService(db)
+    coordinator = RefundFollowupTaskCoordinator(tasks, cases, appeals, negotiations)
+    handler = RefundConversationHandler(cases, quotes, appeals, negotiations, coordinator)
     owner = Principal(
         principal_id="principal-owner",
         customer_id="guest-owner",
@@ -57,7 +61,8 @@ def _setup(tmp_path, rejected=True, declined_quote=True):
     context = {"active_refund_case_id": case["refund_case_id"]}
     return {
         "db": db, "tickets": tickets, "cases": cases, "quotes": quotes,
-        "appeals": appeals, "negotiations": negotiations, "handler": handler,
+        "appeals": appeals, "negotiations": negotiations, "tasks": tasks,
+        "handler": handler,
         "case": case, "quote": quote, "owner": owner, "context": context,
     }
 
@@ -79,6 +84,9 @@ def test_orchestrator_routes_owner_appeal_into_appeal_service(tmp_path):
     appeals = setup["appeals"].list_by_case(setup["case"]["refund_case_id"])
     assert len(appeals) == 1
     assert appeals[0]["evidence"][0]["verification_status"] == "UNVERIFIED"
+    followup_tasks = setup["tasks"].list_tasks(refund_case_id=setup["case"]["refund_case_id"])
+    assert len(followup_tasks) == 1
+    assert followup_tasks[0]["task_type"] == "REFUND_APPEAL_REVIEW"
 
 
 def test_appeal_requires_rejected_case_and_rejects_duplicate_new_facts(tmp_path):
@@ -132,6 +140,9 @@ def test_negotiation_starts_from_latest_declined_quote_and_records_guest_counter
     assert [event["event_type"] for event in events] == [
         "NEGOTIATION_OPENED", "USER_COUNTER_PROPOSED"
     ]
+    followup_tasks = setup["tasks"].list_tasks(refund_case_id=setup["case"]["refund_case_id"])
+    assert len(followup_tasks) == 1
+    assert followup_tasks[0]["task_type"] == "REFUND_NEGOTIATION_RESPONSE"
 
 
 def test_negotiation_requires_declined_quote(tmp_path):
