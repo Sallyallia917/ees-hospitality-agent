@@ -14,12 +14,7 @@ class RefundFollowupTaskCoordinator:
         self.negotiation_service = negotiation_service
 
     def ensure_appeal_review_task(self, appeal_id):
-        appeal = next((
-            item
-            for case in self._cases_for_appeal(appeal_id)
-            for item in self.appeal_service.list_by_case(case["refund_case_id"])
-            if item["appeal_id"] == str(appeal_id)
-        ), None)
+        appeal = self.appeal_service.get_appeal(appeal_id)
         if appeal is None:
             return {"ok": False, "error": "appeal_not_found"}
         case = self.refund_case_service.get_case(appeal["refund_case_id"])
@@ -40,20 +35,6 @@ class RefundFollowupTaskCoordinator:
             actor_role="SYSTEM",
             refund_case_id=case["refund_case_id"],
         )
-
-    def _cases_for_appeal(self, appeal_id):
-        # Appeal IDs are globally unique. Scan the cases referenced by the
-        # service's indexed list is intentionally avoided; resolve via its
-        # owning RefundCase list using the known persisted records.
-        with self.appeal_service._connection() as conn:
-            row = conn.execute(
-                "SELECT refund_case_id FROM refund_appeals WHERE appeal_id=?",
-                (str(appeal_id),),
-            ).fetchone()
-        if row is None:
-            return []
-        case = self.refund_case_service.get_case(row["refund_case_id"])
-        return [case] if case else []
 
     def ensure_negotiation_response_task(self, negotiation_id, response_event_id):
         negotiation = self.negotiation_service.get(negotiation_id)
