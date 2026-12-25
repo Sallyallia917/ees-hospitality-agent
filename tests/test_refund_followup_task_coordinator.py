@@ -124,7 +124,7 @@ def test_terminal_ticket_rejects_generic_task_but_accepts_only_linked_followup(t
 
 
 def test_appeal_task_requires_structured_review_evidence(tmp_path):
-    _, cases, tasks, appeals, _, _, coordinator, ticket, case = _setup(tmp_path)
+    tickets, cases, tasks, appeals, _, _, coordinator, ticket, case = _setup(tmp_path)
     assert cases.update_status(
         case["refund_case_id"], "REJECTED", "staff-1", "审核拒绝"
     )["ok"]
