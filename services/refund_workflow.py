@@ -84,16 +84,12 @@ class RefundWorkflow:
             decision=decision,
             booking_snapshot=booking,
             policy_snapshot=order_snapshot or {},
+            idempotency_key=f"refund-case:{guest_id}:{idempotency_key}",
         )
         if not case_result.get("ok"):
             return {"ok": False, "error": "refund_case_creation_failed",
                     "ticket": ticket}
         case = case_result["case"]
-        existing = self.task_service.list_tasks(ticket_id=ticket["ticket_id"])
-        if existing:
-            return {"ok": True, "ticket": ticket, "refund_case": case,
-                    "tasks": existing, "ticket_created": ticket_result.get("created", False),
-                    "task_created": False, "decision": decision}
         manual_review = decision["decision"] == "MANUAL_REVIEW"
         paid = booking.get("paid_amount_cents")
         already_refunded = booking.get("already_refunded_amount_cents")
@@ -160,7 +156,8 @@ class RefundWorkflow:
                 + "填写结构化证据后才能完成任务；若信息缺失或冲突，转人工复核，不得自行推断。"
             ),
             priority="HIGH",
-            idempotency_key=f"refund:{ticket['ticket_id']}:initial",
+            idempotency_key=f"refund:{case['refund_case_id']}:initial",
+            refund_case_id=case["refund_case_id"],
             actor_id="refund-workflow",
             actor_role="SYSTEM",
         )

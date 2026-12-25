@@ -21,7 +21,7 @@ def start_cancel(agent, context, history):
     assert selected["status"] == "awaiting_confirmation"
     return selected["data"]["booking"]["booking_id"]
 
-def test_two_cancellations_in_one_conversation_use_distinct_orders(tmp_path):
+def test_two_refund_requests_in_one_conversation_use_distinct_orders_and_handoff_for_policy_denial(tmp_path):
     from tests.refund_test_utils import build_refund_enabled_orchestrator
     agent, _, _, _ = build_refund_enabled_orchestrator(tmp_path / "multi-cancel.sqlite3")
     context = {}
@@ -38,8 +38,11 @@ def test_two_cancellations_in_one_conversation_use_distinct_orders(tmp_path):
     selected_b = agent.handle_booking_query("第二笔", principal=principal(), history=history, context=context)
     second_id = selected_b["data"]["booking"]["booking_id"]
     assert second_id != first_id
-    confirmed_b = agent.handle_booking_query("确认", principal=principal(), history=history, context=context)
-    assert confirmed_b["status"] == "ticket_created"
+    assert selected_b["status"] == "not_eligible"
+    assert selected_b["data"]["refund_decision"]["decision"] == "NON_REFUNDABLE"
+    confirmed_b = agent.handle_booking_query("转人工复核", principal=principal(), history=history, context=context)
+    assert confirmed_b["status"] == "manual_review_created"
+    assert confirmed_b["data"]["ticket"]["booking_id"] == second_id
     assert [x["booking_id"] for x in context["booking_operations"]] == [first_id, second_id]
 
 def test_cancel_then_report_issue_on_another_order(tmp_path):

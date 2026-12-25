@@ -29,7 +29,8 @@ TASK_TRANSITIONS = {
 }
 TASK_TYPES = {
     "REPAIR", "CLEANING", "FRONT_DESK_REVIEW",
-    "BILLING_REVIEW", "SECURITY_REVIEW", "REFUND_POLICY_REVIEW", "REFUND_VERIFICATION", "OTHER",
+    "BILLING_REVIEW", "SECURITY_REVIEW", "REFUND_POLICY_REVIEW", "REFUND_VERIFICATION",
+    "REFUND_APPEAL_REVIEW", "REFUND_NEGOTIATION_RESPONSE", "OTHER",
 }
 DEPARTMENTS = {"ENGINEERING", "HOUSEKEEPING", "FRONT_DESK", "FINANCE", "MANAGEMENT"}
 PRIORITIES = {"LOW", "NORMAL", "HIGH", "URGENT"}
@@ -110,6 +111,22 @@ class TaskService:
                     FOREIGN KEY(ticket_id) REFERENCES tickets(ticket_id) ON DELETE RESTRICT
                 )
             """)
+            task_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
+            }
+            if "refund_case_id" not in task_columns:
+                # Nullable relationship preserves all non-refund Tasks. SQLite
+                # permits the parent table to be created later in startup order.
+                # Keep the nullable reference as an application-validated
+                # relationship: TaskService may initialize before RefundCaseService
+                # creates its table, and generic Tasks must remain independent.
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN refund_case_id TEXT"
+                )
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_tasks_refund_case
+                ON tasks(refund_case_id)
+            """)
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_tasks_ticket_status
                 ON tasks(ticket_id, status)
@@ -182,7 +199,7 @@ class TaskService:
         self, ticket_id, task_type, department, title,
         description="", priority="NORMAL", assignee_id=None,
         due_at=None, idempotency_key=None, actor_id="system",
-        actor_role="SYSTEM",
+        actor_role="SYSTEM", refund_case_id=None,
     ):
         ticket_id = str(ticket_id or "").strip()
         task_type = str(task_type or "OTHER").strip().upper()
@@ -194,6 +211,11 @@ class TaskService:
             return {"ok": False, "error": "ticket_id_and_title_required"}
         if task_type not in TASK_TYPES:
             return {"ok": False, "error": "invalid_task_type"}
+        followup_task = task_type in {
+            "REFUND_APPEAL_REVIEW", "REFUND_NEGOTIATION_RESPONSE"
+        }
+        if followup_task and not str(refund_case_id or "").strip():
+            return {"ok": False, "error": "refund_case_required_for_followup_task"}
         if department not in DEPARTMENTS:
             return {"ok": False, "error": "invalid_department"}
         if priority not in PRIORITIES:
@@ -212,6 +234,15 @@ class TaskService:
             ).fetchone()
             if ticket is None:
                 return {"ok": False, "error": "ticket_not_found"}
+            if refund_case_id is not None:
+                case = conn.execute(
+                    "SELECT refund_case_id, ticket_id FROM refund_cases WHERE refund_case_id=?",
+                    (str(refund_case_id),),
+                ).fetchone()
+                if case is None:
+                    return {"ok": False, "error": "refund_case_not_found"}
+                if case["ticket_id"] != ticket_id:
+                    return {"ok": False, "error": "refund_case_ticket_mismatch"}
             if ticket["duplicate_of_ticket_id"]:
                 return {
                     "ok": False, "error": "duplicate_ticket_read_only",
@@ -225,7 +256,13 @@ class TaskService:
                 "SELECT * FROM tasks WHERE idempotency_key=?", (key,)
             ).fetchone()
             if existing:
-                if existing["ticket_id"] != ticket_id:
+                if (
+                    existing["ticket_id"] != ticket_id
+                    or existing["task_type"] != task_type
+                    or existing["refund_case_id"] != (
+                        str(refund_case_id) if refund_case_id is not None else None
+                    )
+                ):
                     return {"ok": False, "error": "idempotency_key_conflict"}
                 return {
                     "ok": True, "created": False,
@@ -233,7 +270,7 @@ class TaskService:
                     "task": self._task_row(existing),
                 }
 
-            if ticket["status"] in {"RESOLVED", "CLOSED", "CANCELLED"}:
+            if ticket["status"] in {"RESOLVED", "CLOSED", "CANCELLED"} and not followup_task:
                 return {"ok": False, "error": "ticket_not_open_for_tasks"}
 
             task_id = "TSK-" + uuid.uuid4().hex[:10].upper()
@@ -241,12 +278,12 @@ class TaskService:
                 INSERT INTO tasks (
                     task_id, ticket_id, task_type, department, assignee_id,
                     title, description, priority, status, due_at, result_summary,
-                    idempotency_key, created_at, updated_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    idempotency_key, created_at, updated_at, refund_case_id
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, (
                 task_id, ticket_id, task_type, department, assignee_id,
                 title, description, priority, "OPEN", due_at, None,
-                key, now, now,
+                key, now, now, str(refund_case_id) if refund_case_id is not None else None,
             ))
             sequence_no = conn.execute(
                 "SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM task_events WHERE task_id=?",
@@ -260,7 +297,11 @@ class TaskService:
             """, (
                 sequence_no, "TEV-" + uuid.uuid4().hex[:12].upper(), task_id,
                 "TASK_CREATED", None, "OPEN", str(actor_id), str(actor_role).upper(),
-                json.dumps({"ticket_id": ticket_id, "department": department}, ensure_ascii=False),
+                json.dumps({
+                    "ticket_id": ticket_id, "department": department,
+                    "task_type": task_type,
+                    "refund_case_id": str(refund_case_id) if refund_case_id is not None else None,
+                }, ensure_ascii=False),
                 now,
             ))
             row = conn.execute(
@@ -277,7 +318,7 @@ class TaskService:
 
     def list_tasks(
         self, ticket_id=None, department=None, assignee_id=None, status=None,
-        limit=100, include_duplicate_tickets=False,
+        limit=100, include_duplicate_tickets=False, refund_case_id=None,
     ):
         clauses = []
         params = []
@@ -286,6 +327,7 @@ class TaskService:
             ("t.department", str(department).upper() if department else None),
             ("t.assignee_id", assignee_id),
             ("t.status", str(status).upper() if status else None),
+            ("t.refund_case_id", refund_case_id),
         ):
             if value is not None:
                 clauses.append(column + "=?")
@@ -335,6 +377,14 @@ class TaskService:
                     "paid_amount_cents", "already_refunded_amount_cents",
                     "refundable_amount_cents", "currency", "verification_reference", "conclusion"
                 ),
+                "REFUND_APPEAL_REVIEW": (
+                    "appeal_id", "reviewer_id", "review_decision", "review_note",
+                    "evidence_assessment", "next_action"
+                ),
+                "REFUND_NEGOTIATION_RESPONSE": (
+                    "negotiation_id", "source_response_event_id",
+                    "offer_summary", "next_action", "staff_actor_id"
+                ),
             }.get(task_type, ())
             if required_evidence:
                 if not isinstance(evidence, dict):
@@ -348,6 +398,17 @@ class TaskService:
                         "ok": False, "error": "refund_evidence_incomplete",
                         "missing_fields": missing_evidence,
                     }
+                if task_type == "REFUND_APPEAL_REVIEW":
+                    assessment = evidence.get("evidence_assessment")
+                    if not isinstance(assessment, list) or not assessment:
+                        return {"ok": False, "error": "appeal_evidence_assessment_required"}
+                    if str(evidence.get("review_decision", "")).upper() not in {"APPROVE", "REJECT"}:
+                        return {"ok": False, "error": "invalid_appeal_review_decision"}
+                if task_type == "REFUND_NEGOTIATION_RESPONSE":
+                    has_quote = bool(evidence.get("offer_quote_id") and evidence.get("quote_version"))
+                    explanation_only = bool(str(evidence.get("no_quote_reason") or "").strip())
+                    if not (has_quote or explanation_only):
+                        return {"ok": False, "error": "negotiation_quote_or_reason_required"}
                 if task_type == "REFUND_VERIFICATION":
                     try:
                         amounts = (

@@ -83,7 +83,7 @@ def test_refund_policy_non_refundable_window():
     assert result["penalty_amount_cents"] == 99000
 
 
-def test_passed_checkin_is_non_refundable_even_when_policy_snapshot_is_missing():
+def test_missing_order_policy_snapshot_requires_manual_review_after_checkin():
     result = evaluate_refund(
         {
             "booking_id": "DEMO-BOOKING-2001",
@@ -94,10 +94,32 @@ def test_passed_checkin_is_non_refundable_even_when_policy_snapshot_is_missing()
         "2026-12-14T09:00:00+08:00",
         None,
     )
-    assert result["decision"] == "NON_REFUNDABLE"
-    assert result["reason_code"] == "CHECK_IN_TIME_PASSED"
-    assert result["refundable_amount_cents"] == 0
-    assert result["manual_review_available"] is True
+    assert result["decision"] == "MANUAL_REVIEW"
+    assert result["reason_code"] == "ORDER_POLICY_SNAPSHOT_MISSING"
+    assert result["refundable_amount_cents"] is None
+
+
+def test_passed_checkin_eligibility_is_determined_by_historical_policy():
+    post_checkin_policy = {
+        **POLICY,
+        "windows": [{
+            "min_hours_before_checkin_exclusive": None,
+            "max_hours_before_checkin_inclusive": None,
+            "fee_type": "none",
+            "fee_rate": 0,
+            "label": "订单历史政策允许入住后全额退款",
+        }],
+    }
+    result = evaluate_refund(
+        booking("2026-12-05T15:00:00+08:00", paid=50000),
+        post_checkin_policy,
+        "2026-12-14T09:00:00+08:00",
+        post_checkin_policy,
+    )
+    assert result["decision"] == "FULL_REFUND"
+    assert result["refundable_amount_cents"] == 50000
+    assert result["penalty_amount_cents"] == 0
+    assert result["policy_source"] == "ORDER_TIME_SNAPSHOT"
 
 
 def test_missing_order_time_snapshot_requires_manual_review_even_if_current_policy_exists():
@@ -459,3 +481,188 @@ def test_refund_workflow_missing_order_snapshot_creates_manual_review_task(tmp_p
     assert result["decision"]["decision"] == "MANUAL_REVIEW"
     assert result["tasks"][0]["task_type"] == "REFUND_POLICY_REVIEW"
     assert "不得直接采用当前政策推断历史规则" in result["tasks"][0]["description"]
+
+
+def test_same_canonical_ticket_supports_sequential_refund_applications(tmp_path):
+    tickets, tasks, cases, ticket_id, first_case, first_task = _refund_services(tmp_path)
+    assert first_case["application_no"] == 1
+    assert first_case["parent_refund_case_id"] is None
+
+    rejected = cases.update_status(
+        first_case["refund_case_id"], "REJECTED",
+        actor_id="reviewer-1", note="首次申请经人工复核后拒绝",
+    )
+    assert rejected["ok"] is True
+
+    second = cases.create_case(
+        ticket_id=ticket_id,
+        booking_id="BOOK-REFUND-1",
+        guest_id="guest-1",
+        decision={"decision": "MANUAL_REVIEW", "reason_code": "NEW_EVIDENCE"},
+        booking_snapshot={"paid_amount_cents": 128000, "already_refunded_amount_cents": 0, "currency": "CNY"},
+        policy_snapshot=POLICY,
+        idempotency_key="guest-1:operation-2",
+    )
+    assert second["ok"] is True
+    assert second["created"] is True
+    assert second["case"]["application_no"] == 2
+    assert second["case"]["parent_refund_case_id"] == first_case["refund_case_id"]
+    assert second["case"]["refund_case_id"] != first_case["refund_case_id"]
+
+    replay = cases.create_case(
+        ticket_id=ticket_id,
+        booking_id="BOOK-REFUND-1",
+        guest_id="guest-1",
+        decision={"decision": "MANUAL_REVIEW"},
+        booking_snapshot={},
+        policy_snapshot={},
+        idempotency_key="guest-1:operation-2",
+    )
+    assert replay["ok"] is True
+    assert replay["created"] is False
+    assert replay["case"]["refund_case_id"] == second["case"]["refund_case_id"]
+
+    all_cases = cases.list_by_ticket(ticket_id)
+    assert [case["application_no"] for case in all_cases] == [1, 2]
+    assert cases.get_by_ticket(ticket_id)["refund_case_id"] == second["case"]["refund_case_id"]
+
+
+def test_new_refund_application_is_blocked_while_previous_case_is_active(tmp_path):
+    _, _, cases, ticket_id, first_case, _ = _refund_services(tmp_path)
+    result = cases.create_case(
+        ticket_id=ticket_id,
+        booking_id="BOOK-REFUND-1",
+        guest_id="guest-1",
+        decision={"decision": "FULL_REFUND"},
+        booking_snapshot={},
+        policy_snapshot=POLICY,
+        idempotency_key="guest-1:premature-second-application",
+    )
+    assert result["ok"] is False
+    assert result["error"] == "active_refund_case_exists"
+    assert result["active_refund_case_id"] == first_case["refund_case_id"]
+    assert len(cases.list_by_ticket(ticket_id)) == 1
+
+
+
+def test_refund_workflow_creates_sequential_cases_and_case_linked_tasks(tmp_path):
+    from services.refund_workflow import RefundWorkflow
+
+    db = tmp_path / "refund-sequential-workflow.sqlite3"
+    tickets = TicketService(db)
+    tasks = TaskService(db)
+    cases = RefundCaseService(db)
+    workflow = RefundWorkflow(tickets, tasks, cases)
+    order_policy = {
+        **POLICY,
+        "windows": [{
+            "min_hours_before_checkin_exclusive": 168,
+            "max_hours_before_checkin_inclusive": None,
+            "fee_type": "none",
+            "fee_rate": 0,
+            "label": "免费取消",
+        }],
+    }
+    order = {
+        **booking("2027-02-10T15:00:00+08:00"),
+        "booking_id": "BOOK-SEQUENTIAL-1",
+        "cancellation_policy_snapshot": order_policy,
+    }
+
+    first = workflow.submit_refund_request(
+        "guest-sequential", order, order_policy,
+        "2026-12-23T10:00:00+08:00", "第一次申请退款",
+        "sequential-request-1",
+    )
+    assert first["ok"] is True
+    first_case = first["refund_case"]
+    first_task = first["tasks"][0]
+    assert first_case["application_no"] == 1
+    assert first_task["refund_case_id"] == first_case["refund_case_id"]
+
+    rejected = cases.update_status(
+        first_case["refund_case_id"], "REJECTED", "staff-1", "首次申请经人工复核拒绝"
+    )
+    assert rejected["ok"] is True
+
+    second = workflow.submit_refund_request(
+        "guest-sequential", order, order_policy,
+        "2026-12-23T10:05:00+08:00", "补充事实后再次申请退款",
+        "sequential-request-2",
+    )
+    assert second["ok"] is True
+    second_case = second["refund_case"]
+    second_task = second["tasks"][0]
+    assert second["ticket"]["ticket_id"] == first["ticket"]["ticket_id"]
+    assert second_case["application_no"] == 2
+    assert second_case["parent_refund_case_id"] == first_case["refund_case_id"]
+    assert second_task["refund_case_id"] == second_case["refund_case_id"]
+    assert second_task["task_id"] != first_task["task_id"]
+
+    # Completing the second application's task must update the second case,
+    # not the first (older) terminal case on the same canonical Ticket.
+    service_workflow = ServiceWorkflow(tickets, tasks, cases)
+    assert service_workflow.transition_task(
+        second_task["task_id"], "ACCEPTED", "staff-2", "FINANCE"
+    )["ok"] is True
+    assert service_workflow.transition_task(
+        second_task["task_id"], "IN_PROGRESS", "staff-2", "FINANCE"
+    )["ok"] is True
+    completion = service_workflow.transition_task(
+        second_task["task_id"], "COMPLETED", "staff-2", "FINANCE",
+        result_summary="第二次申请退款核验完成",
+        result_evidence={
+            "paid_amount_cents": 128000,
+            "already_refunded_amount_cents": 0,
+            "refundable_amount_cents": 128000,
+            "currency": "CNY",
+            "verification_reference": "PAYMENT-VERIFY-SECOND",
+            "conclusion": "第二次申请核验完成，等待人工确认",
+        },
+    )
+    assert completion["ok"] is True
+    assert completion["refund_case_sync"]["ok"] is True
+    assert cases.list_by_ticket(first["ticket"]["ticket_id"])[0]["refund_status"] == "REJECTED"
+    assert cases.list_by_ticket(first["ticket"]["ticket_id"])[1]["refund_status"] == (
+        "VERIFICATION_COMPLETED_PENDING_MANUAL_CONFIRMATION"
+    )
+
+    replay = workflow.submit_refund_request(
+        "guest-sequential", order, order_policy,
+        "2026-12-23T10:05:00+08:00", "补充事实后再次申请退款",
+        "sequential-request-2",
+    )
+    assert replay["ok"] is True
+    assert replay["refund_case"]["refund_case_id"] == second_case["refund_case_id"]
+    assert replay["task_created"] is False
+    assert len(cases.list_by_ticket(first["ticket"]["ticket_id"])) == 2
+    assert len(tasks.list_tasks(ticket_id=first["ticket"]["ticket_id"])) == 2
+
+
+def test_task_refund_case_link_validates_ticket_ownership_and_keeps_generic_tasks_nullable(tmp_path):
+    tickets, tasks, cases, ticket_id, case, _ = _refund_services(tmp_path)
+    generic = tasks.create_task(
+        ticket_id=ticket_id, task_type="OTHER", department="FRONT_DESK",
+        title="普通服务任务", idempotency_key="generic-task-no-refund-case",
+    )
+    linked = tasks.create_task(
+        ticket_id=ticket_id, task_type="REFUND_VERIFICATION", department="FINANCE",
+        title="退款核验任务", idempotency_key="linked-refund-task",
+        refund_case_id=case["refund_case_id"],
+    )
+    assert generic["ok"] is True and generic["task"]["refund_case_id"] is None
+    assert linked["ok"] is True
+    assert linked["task"]["refund_case_id"] == case["refund_case_id"]
+    assert tasks.list_tasks(refund_case_id=case["refund_case_id"])[0]["task_id"] == linked["task"]["task_id"]
+
+    other_ticket = tickets.create_ticket(
+        "guest-1", "另一订单问题", category="OTHER", booking_id="BOOK-OTHER-1",
+        idempotency_key="other-ticket-for-refund-link",
+    )["ticket"]
+    mismatch = tasks.create_task(
+        ticket_id=other_ticket["ticket_id"], task_type="REFUND_VERIFICATION",
+        department="FINANCE", title="错误关联", idempotency_key="wrong-refund-case-link",
+        refund_case_id=case["refund_case_id"],
+    )
+    assert mismatch["ok"] is False
+    assert mismatch["error"] == "refund_case_ticket_mismatch"

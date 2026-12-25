@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 import hmac
 import json
 import os
@@ -21,6 +21,11 @@ from services.task_service import TaskService, TASK_TRANSITIONS
 from services.service_workflow import ServiceWorkflow
 from services.refund_case_service import RefundCaseService
 from services.refund_workflow import RefundWorkflow
+from services.quote_service import QuoteService
+from services.refund_appeal_service import RefundAppealService
+from services.refund_negotiation_service import RefundNegotiationService
+from services.refund_conversation_handler import RefundConversationHandler
+from services.refund_followup_task_coordinator import RefundFollowupTaskCoordinator
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -56,6 +61,36 @@ if "ees_task_service" not in st.session_state:
 
 if "ees_refund_case_service" not in st.session_state:
     st.session_state.ees_refund_case_service = RefundCaseService(ticket_db_path)
+
+if "ees_quote_service" not in st.session_state:
+    st.session_state.ees_quote_service = QuoteService(ticket_db_path)
+
+if "ees_refund_appeal_service" not in st.session_state:
+    st.session_state.ees_refund_appeal_service = RefundAppealService(ticket_db_path)
+
+if "ees_refund_negotiation_service" not in st.session_state:
+    st.session_state.ees_refund_negotiation_service = RefundNegotiationService(ticket_db_path)
+
+if "ees_refund_followup_task_coordinator" not in st.session_state:
+    st.session_state.ees_refund_followup_task_coordinator = RefundFollowupTaskCoordinator(
+        st.session_state.ees_task_service,
+        st.session_state.ees_refund_case_service,
+        st.session_state.ees_refund_appeal_service,
+        st.session_state.ees_refund_negotiation_service,
+    )
+
+if "ees_refund_followup_handler" not in st.session_state:
+    st.session_state.ees_refund_followup_handler = RefundConversationHandler(
+        st.session_state.ees_refund_case_service,
+        st.session_state.ees_quote_service,
+        st.session_state.ees_refund_appeal_service,
+        st.session_state.ees_refund_negotiation_service,
+        st.session_state.ees_refund_followup_task_coordinator,
+    )
+
+st.session_state.ees_conversation_orchestrator.refund_followup_handler = (
+    st.session_state.ees_refund_followup_handler
+)
 
 if "ees_refund_workflow" not in st.session_state:
     st.session_state.ees_refund_workflow = RefundWorkflow(
@@ -499,7 +534,11 @@ with tab_tickets:
                     "COMPLETED": "已完成", "CANCELLED": "已取消",
                 }
                 st.caption("任务当前状态：" + task_status_labels.get(selected_task["status"], selected_task["status"]))
-                refund_case = st.session_state.ees_refund_case_service.get_by_ticket(selected_task["ticket_id"])
+                refund_case = (
+                    st.session_state.ees_refund_case_service.get_case(selected_task["refund_case_id"])
+                    if selected_task.get("refund_case_id")
+                    else st.session_state.ees_refund_case_service.get_by_ticket(selected_task["ticket_id"])
+                )
                 if refund_case:
                     decision = refund_case.get("decision") or {}
                     policy_snapshot = refund_case.get("policy_snapshot") or {}
@@ -680,6 +719,7 @@ with tab_tickets:
                         key=f"staff_task_result_{selected_task_id}",
                     )
                     refund_evidence_text = ""
+                    followup_evidence_text = ""
                     if selected_task.get("task_type") == "REFUND_POLICY_REVIEW":
                         st.info("完成政策复核任务必须提供：订单创建时政策编号、版本、历史档案/订单来源凭证、核验结论。不能用当前政策代替历史快照；暂时找不到凭证时，请将任务标记为“处理受阻”，不要伪造证据完成。")
                         refund_evidence_text = st.text_area(
@@ -705,6 +745,118 @@ with tab_tickets:
                             value=json.dumps(refund_evidence_default, ensure_ascii=False, indent=2),
                             key=f"refund_verification_evidence_{selected_task_id}",
                         )
+                    elif selected_task.get("task_type") == "REFUND_APPEAL_REVIEW":
+                        appeal_id = (selected_task.get("idempotency_key") or "").split(":", 1)[-1]
+                        appeal = st.session_state.ees_refund_appeal_service.get_appeal(appeal_id)
+                        if appeal:
+                            st.info(
+                                f"申诉编号：{appeal_id} · 第 {appeal.get('appeal_no')} 次申诉。"
+                                "用户陈述和附件均需由工作人员独立核验，不能直接视为已证实事实。"
+                            )
+                            st.write("申诉理由：" + str(appeal.get("appeal_reason") or ""))
+                            st.write("用户提交材料：")
+                            st.json(appeal.get("evidence") or [])
+                        appeal_evidence_default = {
+                            "appeal_id": appeal_id,
+                            "reviewer_id": "demo-staff",
+                            "review_decision": "REJECT",
+                            "review_note": "",
+                            "evidence_assessment": [{
+                                "reference": "",
+                                "verification_status": "UNVERIFIED",
+                                "conclusion": "",
+                            }],
+                            "next_action": "MAINTAIN_REJECTION",
+                        }
+                        followup_evidence_text = st.text_area(
+                            "申诉审核结构化结果（JSON）",
+                            value=json.dumps(appeal_evidence_default, ensure_ascii=False, indent=2),
+                            key=f"appeal_review_evidence_{selected_task_id}",
+                        )
+                    elif selected_task.get("task_type") == "REFUND_NEGOTIATION_RESPONSE":
+                        description = selected_task.get("description") or ""
+                        negotiation_id = (
+                            description.split("处理协商 ", 1)[1].split(" 中", 1)[0]
+                            if "处理协商 " in description else ""
+                        )
+                        response_event_id = (
+                            selected_task.get("idempotency_key") or ""
+                        ).split(":", 1)[-1]
+                        st.info(
+                            f"协商编号：{negotiation_id} · 住客意见事件：{response_event_id}。"
+                            "如需改变退款金额或实质条款，必须创建新报价并重新取得用户确认。"
+                        )
+                        quote_amount = st.number_input(
+                            "本轮建议退款金额（分）", min_value=0, step=1,
+                            key=f"negotiation_quote_amount_{selected_task_id}",
+                        )
+                        quote_currency = st.text_input(
+                            "报价币种", value="CNY",
+                            key=f"negotiation_quote_currency_{selected_task_id}",
+                        )
+                        quote_summary = st.text_area(
+                            "人工方案说明",
+                            key=f"negotiation_quote_summary_{selected_task_id}",
+                        )
+                        quote_change_reason = st.text_input(
+                            "新报价版本变更原因",
+                            value="根据住客新增协商意见提出新方案",
+                            key=f"negotiation_quote_reason_{selected_task_id}",
+                        )
+                        if st.button("生成新报价并记录人工方案", key=f"negotiation_create_quote_{selected_task_id}"):
+                            if not negotiation_id or not response_event_id:
+                                st.error("无法从任务记录解析协商编号或住客意见事件。")
+                            elif not quote_summary.strip():
+                                st.error("请填写人工方案说明。")
+                            else:
+                                case_for_quote = refund_case or {}
+                                expiry = (datetime.now(timezone.utc) + timedelta(hours=48)).isoformat()
+                                quote_result = st.session_state.ees_quote_service.create_quote(
+                                    case_for_quote.get("refund_case_id"),
+                                    int(quote_amount), quote_currency, expiry,
+                                    "demo-staff",
+                                    terms={"summary": quote_summary.strip()},
+                                    change_reason=quote_change_reason.strip() or None,
+                                )
+                                if not quote_result.get("ok"):
+                                    st.error("报价创建失败：" + str(quote_result.get("error")))
+                                else:
+                                    quote = quote_result["quote"]
+                                    offer_result = st.session_state.ees_refund_negotiation_service.record_offer(
+                                        negotiation_id, quote["quote_id"], "demo-staff",
+                                        quote_summary.strip(),
+                                        f"staff-offer:{selected_task_id}:{quote['quote_id']}",
+                                    )
+                                    if offer_result.get("ok"):
+                                        st.session_state[f"ees_negotiation_quote_{selected_task_id}"] = quote
+                                        st.success(
+                                            f"已创建第 {quote['quote_version']} 版报价 {quote['quote_id']}，"
+                                            "并记录人工方案。请通过住客沟通渠道取得确认；系统未执行退款。"
+                                        )
+                                    else:
+                                        st.error("报价已创建，但协商方案记录失败：" + str(offer_result.get("error")))
+                        saved_quote = st.session_state.get(f"ees_negotiation_quote_{selected_task_id}")
+                        if saved_quote:
+                            st.success(
+                                f"当前任务报价：{saved_quote['quote_id']} · "
+                                f"版本 {saved_quote['quote_version']} · "
+                                f"{saved_quote['amount_cents']} {saved_quote['currency']}"
+                            )
+                        negotiation_evidence_default = {
+                            "negotiation_id": negotiation_id,
+                            "source_response_event_id": response_event_id,
+                            "offer_summary": quote_summary or "已记录人工响应",
+                            "next_action": "WAIT_FOR_GUEST_CONFIRMATION",
+                            "staff_actor_id": "demo-staff",
+                            "offer_quote_id": saved_quote.get("quote_id") if saved_quote else None,
+                            "quote_version": saved_quote.get("quote_version") if saved_quote else None,
+                            "no_quote_reason": "" if saved_quote else "本轮仅解释政策或收集信息，未改变报价金额及条款",
+                        }
+                        followup_evidence_text = st.text_area(
+                            "协商响应完成证据（JSON）",
+                            value=json.dumps(negotiation_evidence_default, ensure_ascii=False, indent=2),
+                            key=f"negotiation_response_evidence_{selected_task_id}",
+                        )
                     if st.button("保存任务状态", key=f"staff_task_update_{selected_task_id}"):
                         evidence = None
                         if next_task_status == "COMPLETED" and refund_evidence_text.strip():
@@ -712,6 +864,26 @@ with tab_tickets:
                                 evidence = json.loads(refund_evidence_text)
                             except json.JSONDecodeError:
                                 st.error("退款核验证据必须是有效 JSON。")
+                                st.stop()
+                        if next_task_status == "COMPLETED" and followup_evidence_text.strip():
+                            try:
+                                evidence = json.loads(followup_evidence_text)
+                            except json.JSONDecodeError:
+                                st.error("退款后续任务证据必须是有效 JSON。")
+                                st.stop()
+                        if (
+                            next_task_status == "COMPLETED"
+                            and selected_task.get("task_type") == "REFUND_APPEAL_REVIEW"
+                        ):
+                            review = st.session_state.ees_refund_appeal_service.review_appeal(
+                                evidence.get("appeal_id"),
+                                evidence.get("review_decision"),
+                                evidence.get("reviewer_id"),
+                                evidence.get("review_note"),
+                                evidence_assessment=evidence.get("evidence_assessment"),
+                            )
+                            if not review.get("ok"):
+                                st.error("申诉审核记录失败：" + str(review.get("error")))
                                 st.stop()
                         updated_task = st.session_state.ees_service_workflow.transition_task(
                             selected_task_id,

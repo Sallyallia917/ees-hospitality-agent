@@ -10,6 +10,7 @@ def default_context():
         "last_sub_intent": None, "pending_action": None, "dialogue_stage": "idle",
         "pending_transaction_type": None, "pending_issue_text": None, "pending_transaction_request": None, "pending_ticket_request": None, "pending_ticket_booking_id": None, "pending_facility_issue": None,
         "current_operation": None, "booking_operations": [], "operation_sequence": 0,
+        "active_refund_case_id": None, "active_refund_ticket_id": None,
     }
 
 def update_order_status(context, status):

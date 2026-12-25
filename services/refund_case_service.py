@@ -50,8 +50,11 @@ class RefundCaseService:
         with self._connection(write=True) as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS refund_cases (
                 refund_case_id TEXT PRIMARY KEY,
-                ticket_id TEXT NOT NULL UNIQUE,
+                ticket_id TEXT NOT NULL,
                 booking_id TEXT NOT NULL,
+                application_no INTEGER NOT NULL DEFAULT 1,
+                parent_refund_case_id TEXT,
+                idempotency_key TEXT NOT NULL UNIQUE,
                 guest_id TEXT NOT NULL,
                 refund_status TEXT NOT NULL,
                 decision_json TEXT NOT NULL,
@@ -59,8 +62,21 @@ class RefundCaseService:
                 policy_snapshot_json TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                FOREIGN KEY(ticket_id) REFERENCES tickets(ticket_id) ON DELETE RESTRICT
+                FOREIGN KEY(ticket_id) REFERENCES tickets(ticket_id) ON DELETE RESTRICT,
+                FOREIGN KEY(parent_refund_case_id) REFERENCES refund_cases(refund_case_id) ON DELETE RESTRICT
             )""")
+            required_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(refund_cases)").fetchall()
+            }
+            required_v2_columns = {"application_no", "parent_refund_case_id", "idempotency_key"}
+            if not required_v2_columns.issubset(required_columns):
+                raise RuntimeError(
+                    "refund_cases_schema_v2_required: back up the database and run "
+                    "python scripts/migrate_refund_case_multi_application_2026_12.py "
+                    "--db data/tickets.sqlite3 before starting EES 2.0.4"
+                )
+            conn.execute("""CREATE INDEX IF NOT EXISTS idx_refund_cases_ticket_application
+                ON refund_cases(ticket_id, application_no)""")
             conn.execute("""CREATE TABLE IF NOT EXISTS refund_events (
                 sequence_no INTEGER NOT NULL,
                 event_id TEXT PRIMARY KEY,
@@ -90,26 +106,53 @@ class RefundCaseService:
         return item
 
     def create_case(self, ticket_id, booking_id, guest_id, decision,
-                    booking_snapshot, policy_snapshot, actor_id="refund-workflow"):
+                    booking_snapshot, policy_snapshot, actor_id="refund-workflow",
+                    idempotency_key=None, parent_refund_case_id=None):
         now = self._now()
+        key = str(idempotency_key or ("legacy:" + uuid.uuid4().hex))
         with self._connection(write=True) as conn:
-            existing = conn.execute("SELECT * FROM refund_cases WHERE ticket_id=?", (ticket_id,)).fetchone()
+            existing = conn.execute(
+                "SELECT * FROM refund_cases WHERE idempotency_key=?", (key,)
+            ).fetchone()
             if existing:
+                if existing["ticket_id"] != str(ticket_id):
+                    return {"ok": False, "error": "refund_case_idempotency_conflict"}
                 return {"ok": True, "created": False, "case": self._row(existing)}
+
+            latest = conn.execute(
+                "SELECT * FROM refund_cases WHERE ticket_id=? "
+                "ORDER BY application_no DESC, created_at DESC LIMIT 1",
+                (str(ticket_id),),
+            ).fetchone()
+            terminal_statuses = {"REJECTED", "REFUND_RECORDED"}
+            if latest and latest["refund_status"] not in terminal_statuses:
+                return {
+                    "ok": False,
+                    "error": "active_refund_case_exists",
+                    "active_refund_case_id": latest["refund_case_id"],
+                    "active_refund_status": latest["refund_status"],
+                }
+
+            if parent_refund_case_id is None and latest:
+                parent_refund_case_id = latest["refund_case_id"]
+            application_no = int(latest["application_no"]) + 1 if latest else 1
             case_id = "RFC-" + uuid.uuid4().hex[:10].upper()
             status = "POLICY_REVIEW_REQUIRED" if decision.get("decision") == "MANUAL_REVIEW" else "PENDING_VERIFICATION"
             conn.execute("""INSERT INTO refund_cases (
                 refund_case_id,ticket_id,booking_id,guest_id,refund_status,decision_json,
-                booking_snapshot_json,policy_snapshot_json,created_at,updated_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?)""", (
+                booking_snapshot_json,policy_snapshot_json,application_no,parent_refund_case_id,
+                idempotency_key,created_at,updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
                 case_id, ticket_id, booking_id, guest_id, status,
                 json.dumps(decision, ensure_ascii=False, sort_keys=True),
                 json.dumps(booking_snapshot or {}, ensure_ascii=False, sort_keys=True),
                 json.dumps(policy_snapshot or {}, ensure_ascii=False, sort_keys=True),
-                now, now,
+                application_no, parent_refund_case_id, key, now, now,
             ))
             self._append_event(conn, case_id, "REFUND_CASE_CREATED", actor_id, {
                 "refund_status": status, "decision": decision,
+                "application_no": application_no,
+                "parent_refund_case_id": parent_refund_case_id,
             }, now)
             row = conn.execute("SELECT * FROM refund_cases WHERE refund_case_id=?", (case_id,)).fetchone()
             return {"ok": True, "created": True, "case": self._row(row)}
@@ -126,10 +169,33 @@ class RefundCaseService:
             event_type, str(actor_id), json.dumps(payload or {}, ensure_ascii=False, sort_keys=True), now,
         ))
 
-    def get_by_ticket(self, ticket_id):
+    def get_case(self, refund_case_id):
+        """Fetch one RefundCase by its stable identifier."""
         with self._connection() as conn:
-            row = conn.execute("SELECT * FROM refund_cases WHERE ticket_id=?", (ticket_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM refund_cases WHERE refund_case_id=?",
+                (str(refund_case_id),),
+            ).fetchone()
         return self._row(row)
+
+    def get_by_ticket(self, ticket_id):
+        """Backward-compatible latest-case lookup; use list_by_ticket for history."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM refund_cases WHERE ticket_id=? "
+                "ORDER BY application_no DESC, created_at DESC LIMIT 1",
+                (ticket_id,),
+            ).fetchone()
+        return self._row(row)
+
+    def list_by_ticket(self, ticket_id):
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM refund_cases WHERE ticket_id=? "
+                "ORDER BY application_no ASC, created_at ASC",
+                (ticket_id,),
+            ).fetchall()
+        return [self._row(row) for row in rows]
 
     def list_events(self, refund_case_id):
         with self._connection() as conn:
