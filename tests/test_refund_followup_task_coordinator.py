@@ -34,8 +34,8 @@ def _setup(tmp_path, terminal=True):
     if terminal:
         assert tickets.update_ticket(ticket["ticket_id"], "CANCELLED", "staff-1")["ok"]
     appeals = RefundAppealService(db)
-    negotiations = RefundNegotiationService(db)
     quotes = QuoteService(db)
+    negotiations = RefundNegotiationService(db)
     coordinator = RefundFollowupTaskCoordinator(tasks, cases, appeals, negotiations)
     return tickets, cases, tasks, appeals, negotiations, quotes, coordinator, ticket, case
 
