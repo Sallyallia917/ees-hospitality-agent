@@ -252,6 +252,14 @@ class RefundAppealService:
             ).fetchone()
             return {"ok": True, "changed": True, "appeal": self._row(updated)}
 
+    def get_appeal(self, appeal_id):
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM refund_appeals WHERE appeal_id=?",
+                (str(appeal_id),),
+            ).fetchone()
+        return self._row(row)
+
     def list_by_case(self, refund_case_id):
         with self._connection() as conn:
             rows = conn.execute(
